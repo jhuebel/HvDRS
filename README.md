@@ -8,6 +8,10 @@ Inspired by the per-VM happiness model introduced in vSphere 7, HVDRS scores eve
 
 > ⚠️ **Disclaimer:** HVDRS is provided "as is," without warranty of any kind, express or implied — see the [MIT License](LICENSE). It automates live migrations and storage moves against production Failover Clusters; while it includes `-WhatIf`, `-RecommendOnly`, and maintenance-mode safeguards, **you are solely responsible for validating its behavior in a non-production environment before running it against production infrastructure**, and for any outcome of using it, including data loss, downtime, or workload disruption. By using HVDRS, you accept full responsibility and liability for its use — the author(s) and contributors accept none.
 
+If you enjoy HVDRS, you can support its development:
+
+<a href="https://buymeacoffee.com/jhuebel"><img src="https://img.shields.io/badge/Buy_Me_A_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me A Coffee"></a>
+
 ---
 
 ## Features
