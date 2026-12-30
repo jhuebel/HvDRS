@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for Resolve-VmmStorageIdentity.
     Get-SCVirtualMachine and Get-SCStorageVolume are stubbed and mocked, since the

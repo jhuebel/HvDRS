@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for Find-StorageMigrationCandidates.
     No cluster or Hyper-V modules required.
@@ -406,5 +406,47 @@ Describe 'Find-StorageMigrationCandidates — multi-VM hard-rule compliance (3+ 
         $finalCsv = @{ VM1 = 'Volume1'; VM2 = 'Volume1'; VM3 = 'Volume1' }
         foreach ($m in $result) { $finalCsv[$m.VMName] = $m.DestinationCSVName }
         (@($finalCsv.Values) | Select-Object -Unique).Count | Should -Be 3
+    }
+}
+
+Describe 'Find-StorageMigrationCandidates — split disks and space trigger' {
+
+    BeforeAll {
+        function New-SplitVm {
+            param([string]$Extension = 'vhdx')
+            $vm = New-VmStorageMetrics -Name 'SQL' -TotalVhdGB 590
+            $vm.VHDs = @(
+                [PSCustomObject]@{ Path = "C:\ClusterStorage\Volume1\SQL\data.$Extension"; SizeGB = 300.0; CSV = 'C:\ClusterStorage\Volume1' },
+                [PSCustomObject]@{ Path = 'C:\ClusterStorage\Volume2\SQL\log.vhdx'; SizeGB = 290.0; CSV = 'C:\ClusterStorage\Volume2' })
+            $vm
+        }
+        $script:csvs = @(
+            (New-CsvMetrics -Name 'Volume1' -Path 'C:\ClusterStorage\Volume1' -TotalGB 1000 -FreeGB 50),
+            (New-CsvMetrics -Name 'Volume2' -Path 'C:\ClusterStorage\Volume2' -TotalGB 4000 -FreeGB 3000))
+    }
+
+    It 'counts and lists only the disks on the source CSV' {
+        $m = Find-StorageMigrationCandidates -Snapshot (New-StorageSnapshot -CSVs $csvs -VMs @(New-SplitVm))
+        $m.TotalVhdGB        | Should -Be 300
+        $m.SourceFreeGBAfter | Should -Be 350
+        $m.DestFreeGBAfter   | Should -Be 2700
+        $m.VHDPaths          | Should -Be @('C:\ClusterStorage\Volume1\SQL\data.vhdx')
+    }
+
+    It 'leaves a split VM with a checkpoint alone' {
+        $m = Find-StorageMigrationCandidates -Snapshot (New-StorageSnapshot -CSVs $csvs -VMs @(New-SplitVm -Extension 'avhdx'))
+        @($m | Where-Object { $_ }).Count | Should -Be 0
+    }
+
+    It 'relieves a full CSV at level 1 even when its latency is good' {
+        $full = New-CsvMetrics -Name 'Volume1' -Path 'C:\ClusterStorage\Volume1' -TotalGB 1000 -FreeGB 0 -LatencyMs 1.0
+        $m = Find-StorageMigrationCandidates -AggressionLevel 1 -Snapshot (New-StorageSnapshot -CSVs @($full, $csvs[1]) -VMs @(New-VmStorageMetrics -TotalVhdGB 500))
+        @($m | Where-Object { $_ }).Count | Should -Be 1
+    }
+
+    It 'never picks a destination with bad latency' {
+        $slow = New-CsvMetrics -Name 'Volume2' -Path 'C:\ClusterStorage\Volume2' -TotalGB 4000 -FreeGB 3000 -LatencyMs 80.0
+        $m = Find-StorageMigrationCandidates -Snapshot (New-StorageSnapshot -CSVs @($csvs[0], $slow) -VMs @(New-VmStorageMetrics -TotalVhdGB 500))
+        @($m | Where-Object { $_ }).Count | Should -Be 0
     }
 }

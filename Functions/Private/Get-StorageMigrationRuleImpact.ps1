@@ -1,4 +1,4 @@
-function Get-StorageMigrationRuleImpact {
+﻿function Get-StorageMigrationRuleImpact {
     <#
     .SYNOPSIS
         Evaluates whether a proposed storage migration (moving a VM's VHDs to a
@@ -13,6 +13,8 @@ function Get-StorageMigrationRuleImpact {
           Break (currently satisfied → will be violated):
             Hard rule → HasHardViolation = $true  (caller should exclude this destination)
             Soft rule → HasSoftViolation = $true  (caller should apply a score penalty)
+
+          Worsen (already violated → violated by more members): treated like a break.
 
           Fix (currently violated → will be satisfied):
             → FixesViolation = $true  (caller should apply a score bonus)
@@ -83,7 +85,7 @@ function Get-StorageMigrationRuleImpact {
                 $wasSatisfied  = $currentCsvs.Count -le 1
                 $willSatisfied = $simCsvs.Count     -le 1
 
-                if ($wasSatisfied -and -not $willSatisfied) {
+                if ($simCsvs.Count -gt $currentCsvs.Count) {   # breaks it, or spreads it further
                     $msg = "Breaks $severity storage affinity rule '$($rule.Name)' — members would span CSVs: $($simCsvs -join ', ')"
                     if ($rule.Enforced) { $hardReasons.Add($msg) } else { $softReasons.Add($msg) }
                 } elseif (-not $wasSatisfied -and $willSatisfied) {
@@ -101,8 +103,13 @@ function Get-StorageMigrationRuleImpact {
                 $wasSatisfied  = $currentConflicts.Count -eq 0
                 $willSatisfied = $simConflicts.Count     -eq 0
 
-                if ($wasSatisfied -and -not $willSatisfied) {
-                    $peer = ($simConflicts[0].Group | Where-Object { $_ -ne $VMName })[0]
+                # Members beyond one per location; comparing the count also catches
+                # a move that makes an already-violated rule worse.
+                $currentExcess = ($currentConflicts | ForEach-Object { $_.Count - 1 } | Measure-Object -Sum).Sum
+                $simExcess     = ($simConflicts     | ForEach-Object { $_.Count - 1 } | Measure-Object -Sum).Sum
+
+                if ($simExcess -gt $currentExcess) {
+                    $peer = @(($simConflicts | Where-Object { $_.Name -eq $DestinationCsvName }).Group | Where-Object { $_ -ne $VMName })[0]
                     $msg  = "Breaks $severity storage anti-affinity rule '$($rule.Name)' — '$VMName' would share CSV '$DestinationCsvName' with '$peer'"
                     if ($rule.Enforced) { $hardReasons.Add($msg) } else { $softReasons.Add($msg) }
                 } elseif (-not $wasSatisfied -and $willSatisfied) {

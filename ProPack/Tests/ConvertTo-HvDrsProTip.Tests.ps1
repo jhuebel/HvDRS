@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for ConvertTo-HvDrsProTip.
     Pure function — no SCOM, VMM, FailoverClusters, or Hyper-V dependencies.

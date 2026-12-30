@@ -62,7 +62,7 @@ Two related orchestration functions reuse pieces of this pipeline without runnin
 
 ## Persistent state on disk
 
-Everything HVDRS persists lives under `Get-HvDRSDataRoot` (`$env:ProgramData` on Windows, the OS temp directory as a fallback for non-Windows dev/test environments), typically under a `HvDRS\` subfolder:
+Everything HVDRS persists lives under `Get-HvDRSDataRoot` (`$env:HVDRS_DATA_ROOT` if set, otherwise `$env:ProgramData` on Windows, the OS temp directory as a fallback for non-Windows dev/test environments), typically under a `HvDRS\` subfolder:
 
 | File | Written by | Read by | Missing | Corrupt |
 |---|---|---|---|---|
@@ -95,6 +95,15 @@ The two happiness passes differ in one respect worth calling out: `Find-StorageM
 - `Get-HvDRSCapacityForecast -RemoveNode`, for simulation only.
 
 To support being called in a loop across multiple VMs on the same draining node, `Find-EvacuationDestination` has a documented side effect: on a successful match, it mutates the chosen destination node's simulated `CpuUtilization`/`AvailableMemoryMB` in place (on the `-Snapshot` object passed in) and sets the VM's `HostNode` to the new destination — the same greedy-update idea `Find-MigrationCandidates` uses internally, just exposed as a side effect on shared state instead of a private closure, since here the caller (not the function itself) owns the loop over multiple VMs.
+
+---
+
+## Windows PowerShell 5.1 pitfalls
+
+The scheduled tasks run under `powershell.exe` (5.1), while development and CI usually run PowerShell 7. Two differences don't show up in 7:
+
+- **Script files need a UTF-8 BOM.** Without one, 5.1 reads them as ANSI, and an em dash or arrow inside a string becomes a curly quote that ends the string. `Tests/Encoding.Tests.ps1` checks this.
+- **A single `[PSCustomObject]` has no `.Count` in 5.1** (it is `$null`). Loaders return a bare object for one result, so assign first and then wrap, `$x = Get-...; $x = @($x)`, before testing `.Count`. Don't wrap the call itself: that turns the `,@()` empty result into a one-element array.
 
 ---
 

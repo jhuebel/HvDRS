@@ -76,6 +76,8 @@ Tests/
 ├── Invoke-HvDRS.Tests.ps1                    # -PassThru, automation overrides, notifications control flow
 ├── Invoke-HvStorageDRS.Tests.ps1             # -PassThru, automation overrides, notifications control flow
 ├── Merge-HvDRSTrendSnapshot.Tests.ps1        # Rolling trend-window smoothing
+├── Encoding.Tests.ps1                       # Every script file has a UTF-8 BOM (needed by 5.1)
+├── Get-ClusterSnapshot.Tests.ps1            # CPU counter selection and per-VM CPU scaling
 ├── Find-EvacuationDestination.Tests.ps1      # Node-evacuation destination selection
 ├── Maintenance.Tests.ps1                     # Enter/Exit/Get-HvDRSNodeMaintenance*
 ├── Groups.Tests.ps1                          # VM/Host/CSV group CRUD + per-cluster scoping
@@ -492,6 +494,8 @@ Tests the rolling trend-window smoothing in `Functions/Private/Merge-HvDRSTrendS
 ### `Find-EvacuationDestination.Tests.ps1` — 10 tests
 
 Tests the shared node-evacuation destination selector in `Functions/Private/Find-EvacuationDestination.ps1`, used by both `Enter-HvDRSNodeMaintenance` and `Get-HvDRSCapacityForecast -RemoveNode`.
+
+Also covers enforced affinity groups: ordering, choosing one node with room for every member, and respecting each member's own rules.
 
 - Picks the only valid candidate; excludes candidates above the Network-Aware gate, below the memory reserve, outside the cluster possible-owner list, or that would break an enforced affinity rule.
 - Treats all nodes as eligible when `Get-ClusterOwnerNode` throws.

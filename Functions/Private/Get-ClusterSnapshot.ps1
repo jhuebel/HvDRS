@@ -1,4 +1,4 @@
-function Get-ClusterSnapshot {
+﻿function Get-ClusterSnapshot {
     <#
     .SYNOPSIS
         Collects a point-in-time resource snapshot from every Up node in a Failover Cluster.
@@ -27,10 +27,35 @@ function Get-ClusterSnapshot {
         param([int]$SampleCount, [int]$SampleInterval)
 
         # ── CPU (averaged over N samples) ──────────────────────────────────────
-        $cpuSamples = Get-Counter '\Processor(_Total)\% Processor Time' `
-                          -SampleInterval $SampleInterval -MaxSamples $SampleCount -ErrorAction Stop
-        $cpuUtil = ($cpuSamples.CounterSamples |
+        # The hypervisor counters, not \Processor(_Total)\% Processor Time: on a
+        # Hyper-V host the latter only sees the root partition, so a host whose
+        # VMs are saturating the CPU still looks nearly idle. There is no fallback
+        # to it on purpose — a wrong number is worse than skipping the node.
+        $hostCpuPath = '\Hyper-V Hypervisor Logical Processor(_Total)\% Total Run Time'
+        $vmCpuPath   = '\Hyper-V Hypervisor Virtual Processor(*)\% Total Run Time'
+        try {
+            $cpuSamples = Get-Counter -Counter $hostCpuPath, $vmCpuPath `
+                              -SampleInterval $SampleInterval -MaxSamples $SampleCount -ErrorAction Stop
+        } catch {
+            # The per-VM wildcard has no instances on a node without running VMs
+            $cpuSamples = Get-Counter -Counter $hostCpuPath `
+                              -SampleInterval $SampleInterval -MaxSamples $SampleCount -ErrorAction Stop
+        }
+        $allCpuSamples = @($cpuSamples | ForEach-Object { $_.CounterSamples })
+        $cpuUtil = ($allCpuSamples | Where-Object { $_.Path -like '*hypervisor logical processor(*' } |
                     Measure-Object -Property CookedValue -Average).Average
+
+        # VM name -> samples of all its virtual processors ("<vm>:hv vp <n>"), so
+        # the average is the VM's load as a % of its OWN vCPUs.
+        $vmCpuSamples = @{}
+        foreach ($sample in $allCpuSamples) {
+            if ($sample.Path -like '*hypervisor virtual processor(*' -and
+                $sample.InstanceName -match '^(.+):hv vp \d+$') {
+                $name = $Matches[1]
+                if (-not $vmCpuSamples.ContainsKey($name)) { $vmCpuSamples[$name] = @() }
+                $vmCpuSamples[$name] += $sample.CookedValue
+            }
+        }
 
         # ── Memory ────────────────────────────────────────────────────────────
         $os         = Get-CimInstance Win32_OperatingSystem
@@ -90,10 +115,18 @@ function Get-ClusterSnapshot {
                 }
             }
 
+            # CpuUtilization is a % of the VM's own vCPUs. Get-VM's CPUUsage is a %
+            # of the whole host, so the fallback has to be rescaled.
+            $vmCpu = if ($vmCpuSamples.ContainsKey($vm.Name)) {
+                ($vmCpuSamples[$vm.Name] | Measure-Object -Average).Average
+            } else {
+                $vm.CPUUsage * $lpCount / [Math]::Max(1, $vm.ProcessorCount)
+            }
+
             [PSCustomObject]@{
                 VMName               = $vm.Name
                 VMId                 = $vm.Id.ToString()
-                CpuUtilization       = $vm.CPUUsage           # 0-100 %
+                CpuUtilization       = [Math]::Round([Math]::Min(100.0, $vmCpu), 1)   # 0-100 % of its own vCPUs
                 ProcessorCount       = $vm.ProcessorCount
                 MemoryAssignedMB     = [Math]::Round($vm.MemoryAssigned / 1MB, 0)
                 MemoryDemandMB       = [Math]::Round($vm.MemoryDemand   / 1MB, 0)
@@ -110,7 +143,7 @@ function Get-ClusterSnapshot {
             UsedMemoryMB          = $totalMemMB - $availMemMB
             LogicalProcessorCount = $lpCount
             NetworkUtilization    = $netUtil
-            VMs                   = $vmMetrics
+            VMs                   = @($vmMetrics)
         }
     }
 
@@ -139,6 +172,6 @@ function Get-ClusterSnapshot {
         ClusterName = $ClusterName
         Timestamp   = Get-Date
         Nodes       = $nodeSnapshots
-        VMs         = @($allVMs)
+        VMs         = @($allVMs | Where-Object { $null -ne $_ })
     }
 }

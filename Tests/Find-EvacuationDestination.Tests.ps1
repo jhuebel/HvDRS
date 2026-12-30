@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     if (-not (Get-Command Get-ClusterOwnerNode -ErrorAction SilentlyContinue)) {
         function Get-ClusterOwnerNode { [CmdletBinding()] param($Cluster, $Resource, $Group) }
     }
@@ -129,5 +129,44 @@ Describe 'Find-EvacuationDestination' {
         $r1.DestinationNode | Should -Not -BeNullOrEmpty
         $r2.DestinationNode | Should -Not -BeNullOrEmpty
         $r1.DestinationNode | Should -Not -Be $r2.DestinationNode
+    }
+}
+
+Describe 'Find-EvacuationDestination with an enforced affinity group' {
+
+    BeforeEach {
+        Mock Get-ClusterOwnerNode { throw 'no owner data' }
+        $script:rule = [PSCustomObject]@{ RuleId = 'r'; Name = 'Pair'; Type = 'VmVmAffinity'; Enforced = $true; VMs = @('A', 'B'); Hosts = @(); CSVs = @() }
+        $script:a = New-VmMetrics -Name 'A' -HostNode 'NODE1'
+        $script:x = New-VmMetrics -Name 'X' -HostNode 'NODE1'
+        $script:b = New-VmMetrics -Name 'B' -HostNode 'NODE1'
+        $script:n2 = New-HostMetrics -Name 'NODE2'
+        $script:n3 = New-HostMetrics -Name 'NODE3'
+        $script:snap = New-Snapshot -Nodes @((New-HostMetrics -Name 'NODE1'), $n2, $n3) -VMs @($a, $x, $b)
+        $script:find = @{ Snapshot = $snap; ExcludeNode = 'NODE1'; ClusterName = 'C'; RuleSet = @($rule) }
+    }
+
+    It 'orders companions next to each other' {
+        (Get-HvDRSEvacuationOrder -Snapshot $snap -NodeName 'NODE1' -RuleSet @($rule)).VMName | Should -Be @('A', 'B', 'X')
+    }
+
+    It 'moves every member to the same node, even when another node scores better' {
+        $first = Find-EvacuationDestination -VM $a @find
+        $first | Should -Not -BeNullOrEmpty
+        ($snap.Nodes | Where-Object NodeName -eq $first.DestinationNode).CpuUtilization = 95.0
+        (Find-EvacuationDestination -VM $b @find).DestinationNode | Should -Be $first.DestinationNode
+    }
+
+    It 'only picks a node with room for the whole group' {
+        $n2.AvailableMemoryMB = 10000   # fits one 8 GB VM, not two
+        (Find-EvacuationDestination -VM $a @find).DestinationNode | Should -Be 'NODE3'
+        $n3.AvailableMemoryMB = 10000
+        $a.HostNode = 'NODE1'
+        Find-EvacuationDestination -VM $a @find | Should -BeNullOrEmpty
+    }
+
+    It "respects a companion's own enforced rules" {
+        $find.RuleSet = @($rule, [PSCustomObject]@{ RuleId = 'h'; Name = 'B not on 2'; Type = 'VmHostAntiAffinity'; Enforced = $true; VMs = @('B'); Hosts = @('NODE2'); CSVs = @() })
+        (Find-EvacuationDestination -VM $a @find).DestinationNode | Should -Be 'NODE3'
     }
 }

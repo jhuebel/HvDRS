@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for the public per-VM automation-level override functions:
         Set-HvDRSVMAutomationLevel

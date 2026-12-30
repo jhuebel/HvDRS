@@ -1,4 +1,4 @@
-function Get-HvDRSCapacityForecast {
+﻿function Get-HvDRSCapacityForecast {
     <#
     .SYNOPSIS
         Simulates removing or adding a cluster node and reports the projected VM
@@ -139,6 +139,7 @@ function Get-HvDRSCapacityForecast {
     Write-Host "Collecting cluster snapshot..."
     $snapshot = Get-ClusterSnapshot -ClusterName $ClusterName -SampleCount $SampleCount -SampleIntervalSeconds $SampleIntervalSeconds
     $ruleSet  = Get-AffinityRuleSet -Path $RulesPath -ClusterName $ClusterName
+    $ruleSet  = @($ruleSet)   # a single rule is a bare object with no .Count in 5.1
 
     if ($PSCmdlet.ParameterSetName -eq 'RemoveNode') {
 
@@ -156,7 +157,7 @@ function Get-HvDRSCapacityForecast {
             }
         }
 
-        $vmsOnNode = @($snapshot.VMs | Where-Object { $_.HostNode -eq $RemoveNode })
+        $vmsOnNode = @(Get-HvDRSEvacuationOrder -Snapshot $snapshot -NodeName $RemoveNode -RuleSet $ruleSet)
 
         Write-Host "Simulating removal of '$RemoveNode' ($($vmsOnNode.Count) VM(s) to place)..."
 
@@ -269,7 +270,7 @@ function Get-HvDRSCapacityForecast {
         Measure-VmHappiness -VmMetrics $vm -HostMetrics $hostMetrics -CpuWeight $CpuWeight -MemoryWeight $MemoryWeight
     }
 
-    $unhappyVMs = $vmScores | Where-Object { $_.HappinessScore -lt $happinessThreshold } | Sort-Object HappinessScore
+    $unhappyVMs = $vmScores | Where-Object { Test-HvDRSVmUnhappy -Score $_ -Threshold $happinessThreshold -CpuWeight $CpuWeight -MemoryWeight $MemoryWeight } | Sort-Object HappinessScore
     $absorbed   = [System.Collections.Generic.List[PSCustomObject]]::new()
 
     foreach ($score in $unhappyVMs) {
@@ -295,6 +296,13 @@ function Get-HvDRSCapacityForecast {
             LogicalProcessorCount = $syntheticNode.LogicalProcessorCount
             NetworkUtilization    = $syntheticNode.NetworkUtilization
         }
+        # Same memory-relief rule the real planner uses (Find-MigrationCandidates)
+        $simPressure = $vm.MemoryPressure
+        if ($vm.DynamicMemoryEnabled -and
+            $syntheticNode.AvailableMemoryMB -gt ($vm.MemoryAssignedMB * 1.5)) {
+            $simPressure = [Math]::Min($vm.MemoryPressure, 100.0)
+        }
+
         $simVm = [PSCustomObject]@{
             VMName               = $vm.VMName
             HostNode             = $syntheticNode.NodeName
@@ -303,7 +311,7 @@ function Get-HvDRSCapacityForecast {
             MemoryAssignedMB     = $vm.MemoryAssignedMB
             MemoryDemandMB       = $vm.MemoryDemandMB
             DynamicMemoryEnabled = $vm.DynamicMemoryEnabled
-            MemoryPressure       = $vm.MemoryPressure
+            MemoryPressure       = $simPressure
         }
         $projected = Measure-VmHappiness -VmMetrics $simVm -HostMetrics $simHost -CpuWeight $CpuWeight -MemoryWeight $MemoryWeight
 

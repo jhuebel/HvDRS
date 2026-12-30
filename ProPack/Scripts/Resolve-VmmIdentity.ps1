@@ -1,4 +1,4 @@
-function Test-HvDrsHostNameMatch {
+﻿function Test-HvDrsHostNameMatch {
     <#
     .SYNOPSIS
         Compares a VMM host name against a Failover Cluster node name, tolerating

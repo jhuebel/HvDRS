@@ -1,4 +1,4 @@
-function Measure-CsvHappiness {
+﻿function Measure-CsvHappiness {
     <#
     .SYNOPSIS
         Scores a Cluster Shared Volume on a 0–100 Happiness scale.

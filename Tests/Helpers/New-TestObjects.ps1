@@ -1,4 +1,4 @@
-# Shared builders for HVDRS unit tests.
+﻿# Shared builders for HVDRS unit tests.
 # Dot-source this file inside BeforeAll blocks.
 
 function New-HostMetrics {

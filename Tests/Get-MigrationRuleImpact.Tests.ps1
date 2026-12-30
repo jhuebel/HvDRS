@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for Get-MigrationRuleImpact.
     No FailoverClusters or Hyper-V modules are required.
@@ -297,5 +297,14 @@ Describe 'Get-MigrationRuleImpact — simulated -Placement' {
                                           -Snapshot $snap -RuleSet @($rule)
         $result.FixesViolation   | Should -BeTrue
         $result.HasHardViolation | Should -BeFalse
+    }
+}
+
+Describe 'Get-MigrationRuleImpact with an already-violated rule' {
+    It 'treats a move that adds another conflicting VM as a violation' {
+        $rule = [PSCustomObject]@{ RuleId = 'r'; Name = 'R'; Type = 'VmVmAntiAffinity'; Enforced = $true; VMs = @('A', 'B', 'D'); Hosts = @(); CSVs = @() }
+        $impact = Get-MigrationRuleImpact -VMName 'D' -DestinationNode 'L1' -Snapshot ([PSCustomObject]@{ VMs = @(); CSVs = @() }) `
+                      -RuleSet @($rule) -Placement @{ A = 'L1'; B = 'L1'; D = 'L2' }
+        $impact.HasHardViolation | Should -BeTrue
     }
 }

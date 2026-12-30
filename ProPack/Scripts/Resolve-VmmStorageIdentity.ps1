@@ -1,4 +1,4 @@
-function Resolve-VmmStorageIdentity {
+﻿function Resolve-VmmStorageIdentity {
     <#
     .SYNOPSIS
         Resolves a Hyper-V VM GUID and a destination CSV name to the VMM objects

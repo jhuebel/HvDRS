@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     . "$PSScriptRoot\Helpers\New-TestObjects.ps1"
 
     function Get-HvDRSDataRoot { 'TestDrive:\' }
@@ -8,6 +8,7 @@ BeforeAll {
 
     . "$PSScriptRoot\..\Functions\Private\Measure-VmHappiness.ps1"
     . "$PSScriptRoot\..\Functions\Private\Get-MigrationRuleImpact.ps1"
+    . "$PSScriptRoot\..\Functions\Private\Find-EvacuationDestination.ps1"
     . "$PSScriptRoot\..\Functions\Public\Get-HvDRSCapacityForecast.ps1"
 }
 
@@ -126,6 +127,14 @@ Describe 'Get-HvDRSCapacityForecast -AddNode' {
         # Synthetic node only has room for one 60000 MB VM after the 512 MB reserve
         $result = Get-HvDRSCapacityForecast -ClusterName 'TEST-CLUSTER' -AddNode 'NODE9' -AddNodeMemoryMB 65000
 
+        $result.AbsorbedRecommendations.Count | Should -Be 1
+    }
+}
+
+Describe 'Get-HvDRSCapacityForecast -AddNode memory relief' {
+    It 'absorbs a VM that is starved only of dynamic memory' {
+        Mock Get-ClusterSnapshot { New-Snapshot -Nodes @(New-HostMetrics -Name 'NODE1') -VMs @(New-VmMetrics -Name 'VM1' -Pressure 200) }
+        $result = Get-HvDRSCapacityForecast -ClusterName 'C' -AddNode 'NEW' 6>$null
         $result.AbsorbedRecommendations.Count | Should -Be 1
     }
 }

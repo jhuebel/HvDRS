@@ -127,6 +127,8 @@ These files are created automatically as needed. No manual setup is required.
 
 > **Tip:** You can use a custom path for the rule store by passing `-RulesPath` to any affinity rule function or to `Invoke-HvDRS`. This is useful when managing multiple separate clusters from one management host.
 
+> **These files are local to each machine.** A rule, Manual pin or maintenance lock set on your workstation has no effect on a scheduled task running on a cluster node. Either run the HVDRS cmdlets on the machine that runs the task, or set the `HVDRS_DATA_ROOT` environment variable machine-wide to the same shared folder everywhere (for example a file share the task account can write to). HVDRS then uses `<that folder>\HvDRS\`. Restrict write access to the folder, because whoever can edit it controls the rules.
+
 ---
 
 ## Scheduled Task Setup

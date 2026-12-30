@@ -1,9 +1,12 @@
-BeforeAll {
+﻿BeforeAll {
     . "$PSScriptRoot\Helpers\New-TestObjects.ps1"
 
     # Stub every cluster/Hyper-V cmdlet these functions call so tests run without
     # FailoverClusters/Hyper-V installed — mirrors the stubbing pattern used in
     # Tests/Invoke-HvDRS.Tests.ps1.
+    # Loaded first for its evacuation-order/affinity-companion helpers; the
+    # Find-EvacuationDestination stub below then replaces the real selector.
+    . "$PSScriptRoot\..\Functions\Private\Find-EvacuationDestination.ps1"
     function Get-HvDRSDataRoot { 'TestDrive:\' }
     function Get-Cluster { [PSCustomObject]@{ Name = 'TEST-CLUSTER' } }
     function Get-AffinityRuleSet { param($Path, $ClusterName) ,@() }
@@ -239,5 +242,41 @@ Describe 'Get-HvDRSNodeMaintenanceStatus' {
         $result.Count      | Should -Be 1
         $result[0].NodeName | Should -Be 'NODE2'
         $result[0].Paused   | Should -BeTrue
+    }
+}
+
+Describe 'Enter-HvDRSNodeMaintenance never pauses a node that still has VMs' {
+
+    BeforeEach {
+        $script:a = New-VmMetrics -Name 'A' -HostNode 'NODE1'
+        $script:b = New-VmMetrics -Name 'B' -HostNode 'NODE1'
+        Mock Get-ClusterSnapshot { New-Snapshot -Nodes @((New-HostMetrics -Name 'NODE1'), (New-HostMetrics -Name 'NODE2')) -VMs @($a, $b) }
+        Mock Find-EvacuationDestination { $VM.HostNode = 'NODE2'; [PSCustomObject]@{ VMName = $VM.VMName; DestinationNode = 'NODE2'; ProjectedScore = 90.0 } }
+        Mock Suspend-ClusterNode { }
+    }
+
+    It 'throws, without pausing, when the snapshot has no data for the node' {
+        { Enter-HvDRSNodeMaintenance -ClusterName 'TEST-CLUSTER' -NodeName 'NODE9' -Confirm:$false } |
+            Should -Throw -ExpectedMessage '*No metrics were collected*'
+        Should -Invoke Suspend-ClusterNode -Times 0
+        Test-Path 'TestDrive:\HvDRS\maintenance.lock' | Should -BeFalse
+    }
+
+    It 'keeps affinity companions together when the first one fails to move' {
+        Mock Get-AffinityRuleSet { [PSCustomObject]@{ Name = 'Pair'; Type = 'VmVmAffinity'; Enforced = $true; VMs = @('A', 'B'); Hosts = @() } }
+        Mock Move-ClusterVirtualMachineRole { throw 'boom' }
+
+        $result = Enter-HvDRSNodeMaintenance -ClusterName 'TEST-CLUSTER' -NodeName 'NODE1' -Confirm:$false -WarningAction SilentlyContinue
+
+        Should -Invoke Move-ClusterVirtualMachineRole -Times 1 -Exactly
+        $result.AllPlaced | Should -BeFalse
+        $result.Evacuated[1].Message | Should -BeLike 'Skipped: affinity companion*'
+        Should -Invoke Suspend-ClusterNode -Times 0
+    }
+
+    It 'does not report evacuated VMs as other roles when the role is named after the VM' {
+        Mock Get-ClusterGroup { [PSCustomObject]@{ Name = 'A'; OwnerNode = [PSCustomObject]@{ Name = 'NODE1' }; GroupType = 'VirtualMachine' } }
+        $result = Enter-HvDRSNodeMaintenance -ClusterName 'TEST-CLUSTER' -NodeName 'NODE1' -WhatIf
+        $result.OtherRolesOnNode.Count | Should -Be 0
     }
 }

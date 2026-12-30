@@ -1,4 +1,4 @@
-function Invoke-HvStorageDRS {
+﻿function Invoke-HvStorageDRS {
     <#
     .SYNOPSIS
         Hyper-V Storage DRS — balances Cluster Shared Volume utilization by
@@ -10,7 +10,9 @@ function Invoke-HvStorageDRS {
         less-loaded CSV. Uses the same aggression-level model as Invoke-HvDRS.
 
         Migrations are executed via Move-VMStorage (storage live migration), which
-        moves all VHDs and configuration files while the VM remains running. Each
+        moves all VHDs and configuration files while the VM remains running. If a VM
+        has disks on several CSVs, only those on the CSV being relieved are moved and
+        the rest (and its configuration files) stay where they are. Each
         VM's files are placed in a per-VM folder on the destination CSV
         (<CSV path>\<VMName>) so disks from different VMs that share a file name
         (e.g. OS.vhdx) cannot collide at the CSV root.
@@ -31,6 +33,9 @@ function Invoke-HvStorageDRS {
           3        < 50           > 20  (default)
           4        < 60           > 15
           5        < 70           > 10
+
+        A CSV triggers when its combined score or its space happiness is below the
+        threshold. High latency alone never triggers a move; it is reported as a warning.
 
     .PARAMETER SampleCount
         Number of I/O counter samples to average per CSV (default: 3).
@@ -185,7 +190,8 @@ function Invoke-HvStorageDRS {
     $ruleLabel = if ($ruleSet.Count -gt 0) { "$($ruleSet.Count) rule(s)" } else { 'none' }
 
     # ── Load per-VM automation-level overrides ─────────────────────────────────
-    $manualVMs = [System.Collections.Generic.HashSet[string]]::new()
+    # VM names are case-insensitive; a pin must hold however its name was typed.
+    $manualVMs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($override in (Get-HvDRSAutomationOverrideSet -Path $AutomationOverridesPath -ClusterName $ClusterName)) {
         if ($override.AutomationLevel -eq 'Manual') { [void]$manualVMs.Add($override.VMName) }
     }
@@ -286,6 +292,14 @@ function Invoke-HvStorageDRS {
             else                             { 'CRITICAL' }
         }} | Out-Host
 
+    # Latency can't be planned away (see Find-StorageMigrationCandidates), so say so
+    # rather than leaving a slow CSV to the table above.
+    foreach ($score in $csvScores) {
+        if ($IoWeight -gt 0 -and $null -ne $score.IoHappiness -and $score.IoHappiness -lt 50 -and $score.SpaceHappiness -ge 50) {
+            Write-Warning "CSV '$($score.CsvName)' has high latency but enough free space. High latency alone does not trigger storage moves; check its workloads and the underlying storage."
+        }
+    }
+
     # ── Phase 4: Find storage migration candidates ─────────────────────────────
     $migrations = Find-StorageMigrationCandidates `
                       -Snapshot $snapshot `
@@ -298,6 +312,9 @@ function Invoke-HvStorageDRS {
                       -RuleComplianceBonus $RuleComplianceBonus `
                       -ExcludedVMs @($manualVMs) `
                       -Verbose:($VerbosePreference -ne 'SilentlyContinue')
+
+    # Normalize none/one/many: one result is a bare object with no .Count in 5.1
+    $migrations = @($migrations | Where-Object { $null -ne $_ })
 
     $generatedAt     = [DateTime]::Now
     $passThruResults = foreach ($m in $migrations) {
@@ -319,7 +336,7 @@ function Invoke-HvStorageDRS {
         }
     }
 
-    if (-not $migrations -or $migrations.Count -eq 0) {
+    if ($migrations.Count -eq 0) {
         Write-Host ("{0} Storage is balanced at aggression level {1}. No migrations needed." -f
             (& $ts), $AggressionLevel)
         & $notify 0 0 0
@@ -360,6 +377,19 @@ function Invoke-HvStorageDRS {
     $succeeded = 0
     $failed    = 0
     $pinned    = 0
+    $skipped   = 0
+
+    # Each move was planned assuming the ones before it succeed. Track where VMs
+    # really are, so that once a move doesn't happen, later ones that relied on it
+    # are skipped instead of breaking an enforced rule or overfilling a destination.
+    # The next pass replans them.
+    $actualPlacement = @{}
+    $csvNameByPath   = @{}
+    foreach ($csv in $snapshot.CSVs) { $csvNameByPath[$csv.Path] = $csv.Name }
+    foreach ($vm in $snapshot.VMs) {
+        $actualPlacement[$vm.VMName] = if ($csvNameByPath.ContainsKey($vm.PrimaryCSV)) { $csvNameByPath[$vm.PrimaryCSV] } else { $vm.PrimaryCSV }
+    }
+    $notVacated = @()   # sources of moves that did not happen
 
     foreach ($migration in $migrations) {
         if ($manualVMs.Contains($migration.VMName)) {
@@ -367,6 +397,23 @@ function Invoke-HvStorageDRS {
                 (& $ts), $migration.VMName) -ForegroundColor Yellow
             $pinned++
             continue
+        }
+
+        if ($notVacated.Count -gt 0) {
+            $blockedBy = $null
+            if ($notVacated -contains $migration.DestinationCSVName) {
+                $blockedBy = "an earlier move off '$($migration.DestinationCSVName)' did not happen"
+            } elseif ($ruleSet.Count -gt 0) {
+                $impact = Get-StorageMigrationRuleImpact -VMName $migration.VMName -DestinationCsvName $migration.DestinationCSVName `
+                              -Snapshot $snapshot -RuleSet $ruleSet -Placement $actualPlacement
+                if ($impact.HasHardViolation) { $blockedBy = $impact.HardReasons -join '; ' }
+            }
+            if ($blockedBy) {
+                Write-Warning ("Skipping '{0}' to '{1}': {2}." -f $migration.VMName, $migration.DestinationCSVName, $blockedBy)
+                $notVacated += $migration.SourceCSVName
+                $skipped++
+                continue
+            }
         }
 
         # Per-VM destination folder — never the CSV root, where same-named VHDs
@@ -378,31 +425,57 @@ function Invoke-HvStorageDRS {
                   $migration.VMName, $migration.TotalVhdGB,
                   $migration.SourceCSVName, $migration.DestinationCSVName, $destinationPath
 
-        if (-not $PSCmdlet.ShouldProcess($migration.VMName, $action)) { continue }
+        if (-not $PSCmdlet.ShouldProcess($migration.VMName, $action)) {
+            # -WhatIf: keep previewing as if the move happened. A "No" at a
+            # -Confirm prompt means it didn't.
+            if (-not $WhatIfPreference) { $notVacated += $migration.SourceCSVName }
+            continue
+        }
 
         Write-Host ("{0} Moving '{1}' ({2:N1} GB): '{3}' → '{4}' ..." -f
             (& $ts), $migration.VMName, $migration.TotalVhdGB,
             $migration.SourceCSVName, $migration.DestinationCSVName)
 
         try {
-            Move-VMStorage -ComputerName $migration.HostNode `
-                           -VMName       $migration.VMName `
-                           -DestinationStoragePath $destinationPath `
-                           -ErrorAction  Stop
+            # VHDPaths is only filled for a VM that also has disks elsewhere: move
+            # just the listed disks, or everything would end up on one CSV.
+            $vhdPaths = @( if ($migration.PSObject.Properties['VHDPaths']) { $migration.VHDPaths } )
+            if ($vhdPaths.Count -gt 0) {
+                $usedNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                $diskIndex = 0
+                $vhdMap = @(foreach ($sourcePath in $vhdPaths) {
+                    $diskIndex++
+                    $leaf = ($sourcePath -split '[\\/]')[-1]
+                    # The file name must not change, so same-named disks get a subfolder
+                    $folder = if ($usedNames.Add($leaf)) { $destinationPath } else { "$destinationPath\disk$diskIndex" }
+                    @{ SourceFilePath = $sourcePath; DestinationFilePath = "$folder\$leaf" }
+                })
+                Move-VMStorage -ComputerName $migration.HostNode `
+                               -VMName       $migration.VMName `
+                               -VHDs         $vhdMap `
+                               -ErrorAction  Stop
+            } else {
+                Move-VMStorage -ComputerName $migration.HostNode `
+                               -VMName       $migration.VMName `
+                               -DestinationStoragePath $destinationPath `
+                               -ErrorAction  Stop
+            }
 
             Write-Host ("{0}   Done. Source CSV score {1} → {2} (+{3})" -f
                 (& $ts), $migration.SourceScoreBefore, $migration.SourceScoreAfter, $migration.Improvement)
             $succeeded++
+            $actualPlacement[$migration.VMName] = $migration.DestinationCSVName
         } catch {
             Write-Warning ("Storage migration of '{0}' failed: {1}" -f $migration.VMName, $_)
             $failed++
+            $notVacated += $migration.SourceCSVName
         }
     }
 
     if ($PSCmdlet.ShouldProcess('summary', 'Report')) {
         Write-Host ''
-        Write-Host ("{0} HvStorageDRS pass complete — {1} migrated, {2} failed, {3} pinned to Manual (not executed)." -f
-            (& $ts), $succeeded, $failed, $pinned)
+        Write-Host ("{0} HvStorageDRS pass complete — {1} migrated, {2} failed, {3} pinned to Manual (not executed), {4} skipped after an earlier move did not happen." -f
+            (& $ts), $succeeded, $failed, $pinned, $skipped)
     }
 
     & $notify $migrations.Count $succeeded $failed

@@ -1,4 +1,4 @@
-$script:HvDRSValidRuleTypes  = @(
+﻿$script:HvDRSValidRuleTypes  = @(
     'VmVmAffinity', 'VmVmAntiAffinity', 'VmHostAffinity', 'VmHostAntiAffinity',
     'VmVmCsvAffinity', 'VmVmCsvAntiAffinity', 'VmCsvAffinity', 'VmCsvAntiAffinity'
 )
@@ -427,6 +427,7 @@ function Test-HvDRSAffinityCompliance {
     }
 
     $ruleSet = Get-AffinityRuleSet -Path $RulesPath -ClusterName $ClusterName
+    $ruleSet = @($ruleSet)   # see Get-AffinityRuleSet: a bare object has no .Count in 5.1
     if (-not $ruleSet -or $ruleSet.Count -eq 0) {
         Write-Host "No affinity rules are defined for cluster '$ClusterName'. Add rules with Add-HvDRSAffinityRule -ClusterName '$ClusterName'."
         return ,@()
@@ -435,7 +436,7 @@ function Test-HvDRSAffinityCompliance {
     Write-Host "Collecting cluster placement snapshot..."
     $snapshot = Get-ClusterSnapshot -ClusterName $ClusterName -SampleCount 1 -SampleIntervalSeconds 1
 
-    $violations = Test-AffinityCompliance -Snapshot $snapshot -RuleSet $ruleSet
+    $violations = @(Test-AffinityCompliance -Snapshot $snapshot -RuleSet $ruleSet)
 
     if (-not $violations -or $violations.Count -eq 0) {
         Write-Host "All $($ruleSet.Count) affinity rule(s) for cluster '$ClusterName' are satisfied."
@@ -500,7 +501,7 @@ function Test-HvDRSStorageAffinityCompliance {
     Write-Host "Collecting storage placement snapshot..."
     $snapshot = Get-StorageSnapshot -ClusterName $ClusterName -SampleCount 0
 
-    $violations = Test-StorageAffinityCompliance -Snapshot $snapshot -RuleSet $ruleSet
+    $violations = @(Test-StorageAffinityCompliance -Snapshot $snapshot -RuleSet $ruleSet)
 
     if (-not $violations -or $violations.Count -eq 0) {
         Write-Host "All $($ruleSet.Count) storage affinity rule(s) for cluster '$ClusterName' are satisfied."

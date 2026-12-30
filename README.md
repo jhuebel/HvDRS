@@ -186,7 +186,7 @@ cpuHappiness  = max(0, 100 − stress × vmCpuUtil)
 
 ## Aggression Levels
 
-Same thresholds apply to both compute and storage DRS:
+Same thresholds apply to both compute and storage DRS: A VM also triggers when its CPU or memory score alone falls below the threshold, and a CSV when its space score alone does.
 
 | Level | Trigger below | Minimum improvement | Typical use |
 |-------|--------------|---------------------|-------------|

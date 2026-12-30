@@ -1,6 +1,6 @@
-@{
+﻿@{
     RootModule        = 'HVDRS.psm1'
-    ModuleVersion     = '1.7.0'
+    ModuleVersion     = '1.8.0'
     GUID              = 'a3f2c1d4-8e7b-4a9f-b5c6-d2e1f0a3b4c5'
     Author            = 'Jason Huebel'
     CompanyName       = ''
@@ -45,6 +45,36 @@
             LicenseUri  = 'https://github.com/jhuebel/HvDRS/blob/main/LICENSE'
             ProjectUri  = 'https://github.com/jhuebel/HvDRS'
             ReleaseNotes = @'
+## 1.8.0
+Upgrade note: this release can recommend more migrations than 1.7.0 at the
+same aggression level. Run with -RecommendOnly or -WhatIf first.
+- Fixed loading on Windows PowerShell 5.1: all PowerShell files are now saved
+  as UTF-8 with a BOM. Without it, 5.1 can misread the non-ASCII characters in
+  them and fail to parse the module.
+- Fixed a single affinity rule or group being treated as none configured on
+  Windows PowerShell 5.1.
+- Changed CPU measurement: host CPU now comes from the Hyper-V Hypervisor
+  Logical Processor counters (previously the root partition only), and VM CPU
+  is measured as a percentage of the VM's own vCPUs.
+- Changed the migration trigger: a VM starved of only CPU or only memory now
+  triggers a migration by itself. Previously this was impossible at aggression
+  levels 1-3. Low CSV free space likewise triggers a storage move by itself.
+- Manual pins now match VM names case-insensitively.
+- After a failed or declined move, later moves in the same pass that depended
+  on it, or that would now break an enforced rule, are skipped.
+- A move that worsens an already-violated rule now counts as a violation.
+- Enter-HvDRSNodeMaintenance keeps VMs under an enforced affinity rule
+  together when draining a node (all move, or none do), and stops with an error
+  instead of pausing a node it has no metrics for.
+- Invoke-HvStorageDRS moves only the disks on the affected CSV for VMs whose
+  disks span several CSVs, and skips such VMs while they have checkpoints. It
+  no longer picks destinations with poor latency. High latency alone is
+  reported as a warning and does not trigger a move.
+- Get-HvDRSCapacityForecast uses the same trigger and evacuation logic, and
+  -AddNode now accounts for memory relief.
+- Added the HVDRS_DATA_ROOT environment variable to store rules, groups, pins
+  and the maintenance lock in a shared location. Unset, they stay per machine.
+
 ## 1.7.0
 - Fixed several correctness bugs in the compute and storage DRS planners:
   rule-impact checks now use a live simulated placement, so a second

@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for Measure-CsvHappiness.
     No cluster or Hyper-V modules required.

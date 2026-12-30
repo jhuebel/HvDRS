@@ -1,4 +1,4 @@
-function Get-AffinityRuleSet {
+﻿function Get-AffinityRuleSet {
     <#
     .SYNOPSIS
         Loads affinity/anti-affinity rules from the JSON rule store, expanding any
@@ -65,6 +65,11 @@ function Get-AffinityRuleSet {
     # An unreadable group store throws out of Get-HvDRSGroupSet and propagates —
     # same fail-closed reasoning as the rule store itself.
     $groups = Get-HvDRSGroupSet -Path $GroupsPath -ClusterName $ClusterName
+    # Re-wrap AFTER the assignment: one group comes back as a bare object, and in
+    # Windows PowerShell 5.1 a [PSCustomObject] has no .Count (it is $null), so
+    # the check below would silently skip expansion. Wrapping the call itself
+    # would instead turn the ",@()" empty result into a 1-element array.
+    $groups = @($groups)
     if ($groups.Count -gt 0) {
         foreach ($rule in $rules) {
             # Rules persisted before groups existed (or hand-edited JSON) won't
@@ -100,6 +105,18 @@ function Get-AffinityRuleSet {
                                      ForEach-Object { $_.Members })
                 $rule.CSVs = @(@($rule.CSVs) + $csvGroupMembers | Select-Object -Unique)
             }
+        }
+    }
+
+    # Names are case-insensitive everywhere else, so drop duplicates that differ
+    # only by case — otherwise 'SQL-01' (literal) plus 'sql-01' (via a group)
+    # would look like two VMs that can never be separated. Select-Object -Unique
+    # is case-sensitive, hence the explicit set.
+    foreach ($rule in $rules) {
+        foreach ($listName in 'VMs', 'Hosts', 'CSVs') {
+            if (-not $rule.PSObject.Properties[$listName]) { continue }
+            $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $rule.$listName = @(@($rule.$listName) | Where-Object { $null -ne $_ -and $seen.Add([string]$_) })
         }
     }
 

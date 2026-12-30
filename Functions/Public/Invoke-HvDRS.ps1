@@ -1,4 +1,4 @@
-function Invoke-HvDRS {
+﻿function Invoke-HvDRS {
     <#
     .SYNOPSIS
         Hyper-V Distributed Resource Scheduler — balances a Failover Cluster using a VM Happiness metric,
@@ -34,6 +34,10 @@ function Invoke-HvDRS {
           3          < 50               > 20  (default)
           4          < 60               > 15
           5          < 70               > 10
+
+        A VM triggers when its combined score, or its CPU or memory happiness on
+        its own, is below the threshold. The improvement is always measured on the
+        combined score.
 
     .PARAMETER SampleCount
         Number of CPU counter samples to average per node (default: 5).
@@ -133,9 +137,9 @@ function Invoke-HvDRS {
 
     .EXAMPLE
         # Pause migrations for a maintenance window, then resume
-        Enable-HvDRSMaintenance -ClusterName 'PROD-CLUSTER' -Reason 'Patch Tuesday'
+        Enable-HvDRSMaintenance -Reason 'Patch Tuesday'
         # ... perform maintenance ...
-        Disable-HvDRSMaintenance -ClusterName 'PROD-CLUSTER'
+        Disable-HvDRSMaintenance
 
     .EXAMPLE
         # Weight memory pressure more heavily than CPU, use a custom rules file
@@ -220,10 +224,12 @@ function Invoke-HvDRS {
 
     # ── Load affinity rules ────────────────────────────────────────────────────
     $ruleSet   = Get-AffinityRuleSet -Path $RulesPath -ClusterName $ClusterName
+    $ruleSet   = @($ruleSet)   # a single rule is a bare object with no .Count in 5.1
     $ruleLabel = if ($ruleSet.Count -gt 0) { "$($ruleSet.Count) rule(s)" } else { 'none' }
 
     # ── Load per-VM automation-level overrides ─────────────────────────────────
-    $manualVMs = [System.Collections.Generic.HashSet[string]]::new()
+    # VM names are case-insensitive; a pin must hold however its name was typed.
+    $manualVMs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($override in (Get-HvDRSAutomationOverrideSet -Path $AutomationOverridesPath -ClusterName $ClusterName)) {
         if ($override.AutomationLevel -eq 'Manual') { [void]$manualVMs.Add($override.VMName) }
     }
@@ -342,6 +348,9 @@ function Invoke-HvDRS {
                                            -ClusterName $ClusterName `
                                            -Verbose:($VerbosePreference -ne 'SilentlyContinue')
 
+    # Normalize none/one/many: one result is a bare object with no .Count in 5.1
+    $migrations = @($migrations | Where-Object { $null -ne $_ })
+
     $generatedAt     = [DateTime]::Now
     $passThruResults = foreach ($m in $migrations) {
         [PSCustomObject]@{
@@ -362,7 +371,7 @@ function Invoke-HvDRS {
         }
     }
 
-    if (-not $migrations -or $migrations.Count -eq 0) {
+    if ($migrations.Count -eq 0) {
         Write-Host ("{0} Cluster is balanced at aggression level {1}. No migrations needed." -f
             (& $ts), $AggressionLevel)
         & $notify 0 0 0
@@ -402,6 +411,15 @@ function Invoke-HvDRS {
     $succeeded = 0
     $failed    = 0
     $pinned    = 0
+    $skipped   = 0
+
+    # Each move was planned assuming the ones before it succeed. Track where VMs
+    # really are, so that once a move doesn't happen, later ones that relied on it
+    # are skipped instead of breaking an enforced rule or overfilling a destination.
+    # The next pass replans them.
+    $actualPlacement = @{}
+    foreach ($vm in $snapshot.VMs) { $actualPlacement[$vm.VMName] = $vm.HostNode }
+    $notVacated = @()   # sources of moves that did not happen
 
     foreach ($migration in $migrations) {
         if ($manualVMs.Contains($migration.VMName)) {
@@ -411,13 +429,33 @@ function Invoke-HvDRS {
             continue
         }
 
+        if ($notVacated.Count -gt 0) {
+            $blockedBy = $null
+            if ($notVacated -contains $migration.DestinationNode) {
+                $blockedBy = "an earlier move off '$($migration.DestinationNode)' did not happen"
+            } elseif ($ruleSet.Count -gt 0) {
+                $impact = Get-MigrationRuleImpact -VMName $migration.VMName -DestinationNode $migration.DestinationNode `
+                              -Snapshot $snapshot -RuleSet $ruleSet -Placement $actualPlacement
+                if ($impact.HasHardViolation) { $blockedBy = $impact.HardReasons -join '; ' }
+            }
+            if ($blockedBy) {
+                Write-Warning ("Skipping '{0}' to '{1}': {2}." -f $migration.VMName, $migration.DestinationNode, $blockedBy)
+                $notVacated += $migration.SourceNode
+                $skipped++
+                continue
+            }
+        }
+
         $trigger = if ($migration.ComplianceReason) { "rule compliance" } else { "happiness" }
         $action  = "Live-migrate '{0}' from '{1}' to '{2}' [{3}; score {4} → {5}]" -f
                    $migration.VMName, $migration.SourceNode, $migration.DestinationNode,
                    $trigger, $migration.CurrentScore, $migration.ProjectedScore
 
         if (-not $PSCmdlet.ShouldProcess($migration.VMName, $action)) {
-            continue  # -WhatIf: ShouldProcess prints the action and skips the body
+            # -WhatIf: keep previewing as if the move happened. A "No" at a
+            # -Confirm prompt means it didn't.
+            if (-not $WhatIfPreference) { $notVacated += $migration.SourceNode }
+            continue
         }
 
         Write-Host ("{0} Migrating '{1}': {2} → {3} [{4}] ..." -f
@@ -434,16 +472,18 @@ function Invoke-HvDRS {
             Write-Host ("{0}   Done. Score {1} → {2} (+{3})" -f
                 (& $ts), $migration.CurrentScore, $migration.ProjectedScore, $migration.Improvement)
             $succeeded++
+            $actualPlacement[$migration.VMName] = $migration.DestinationNode
         } catch {
             Write-Warning ("Migration of '{0}' failed: {1}" -f $migration.VMName, $_)
             $failed++
+            $notVacated += $migration.SourceNode
         }
     }
 
     if ($PSCmdlet.ShouldProcess('summary', 'Report')) {
         Write-Host ''
-        Write-Host ("{0} HvDRS pass complete — {1} migrated, {2} failed, {3} pinned to Manual (not executed)." -f
-            (& $ts), $succeeded, $failed, $pinned)
+        Write-Host ("{0} HvDRS pass complete — {1} migrated, {2} failed, {3} pinned to Manual (not executed), {4} skipped after an earlier move did not happen." -f
+            (& $ts), $succeeded, $failed, $pinned, $skipped)
     }
 
     # At least one VM actually moved this pass — the trend window's averaged

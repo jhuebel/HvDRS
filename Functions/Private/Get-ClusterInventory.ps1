@@ -1,4 +1,4 @@
-function Get-ClusterInventory {
+﻿function Get-ClusterInventory {
     <#
     .SYNOPSIS
         Performs lightweight discovery of nodes, VMs, and Cluster Shared Volumes in a

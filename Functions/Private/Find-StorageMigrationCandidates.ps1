@@ -1,4 +1,4 @@
-function Find-StorageMigrationCandidates {
+﻿function Find-StorageMigrationCandidates {
     <#
     .SYNOPSIS
         Identifies VMs whose VHDs should be moved to a different CSV to balance
@@ -20,7 +20,7 @@ function Find-StorageMigrationCandidates {
           3. For each unhappy source CSV, evaluate every combination of
              (unscheduled VM on source, candidate destination CSV):
                • Candidate must have enough headroom after receiving the VM's
-                 VHDs: (FreeGB – vm.TotalVhdGB) >= MinFreeGBReserve.
+                 VHDs: (FreeGB – size of the disks moved) >= MinFreeGBReserve.
                • Storage rule impact of the move is checked:
                    - Hard violation → destination excluded.
                    - Soft violation → configurable score penalty applied.
@@ -57,10 +57,11 @@ function Find-StorageMigrationCandidates {
 
     .OUTPUTS
         List of PSCustomObjects: VMName, VMId, HostNode, SourceCSV, SourceCSVName,
-        DestinationCSV, DestinationCSVName, VHDCount, TotalVhdGB,
+        DestinationCSV, DestinationCSVName, VHDCount, VHDPaths, TotalVhdGB,
         SourceFreeGBBefore, SourceFreeGBAfter, DestFreeGBBefore, DestFreeGBAfter,
         SourceScoreBefore, SourceScoreAfter, DestScoreBefore, DestScoreAfter,
-        Improvement, ComplianceReason.
+        Improvement, ComplianceReason. VHDCount/TotalVhdGB cover only the disks that
+        move; VHDPaths lists them when the VM also has disks elsewhere, else is empty.
     #>
     [CmdletBinding()]
     param(
@@ -85,7 +86,7 @@ function Find-StorageMigrationCandidates {
         [string[]]$ExcludedVMs = @()
     )
 
-    $excluded = [System.Collections.Generic.HashSet[string]]::new([string[]]$ExcludedVMs)
+    $excluded = [System.Collections.Generic.HashSet[string]]::new([string[]]$ExcludedVMs, [System.StringComparer]::OrdinalIgnoreCase)
 
     $thresholds = @{
         1 = @{ Happiness = 30; Improvement = 40 }
@@ -99,9 +100,11 @@ function Find-StorageMigrationCandidates {
 
     # Initial scores — used for SourceScoreBefore / DestScoreBefore in output
     $initialScores = @{}
+    $initialCsvScores = @{}
     foreach ($csv in $Snapshot.CSVs) {
         $s = Measure-CsvHappiness -CsvMetrics $csv -SpaceWeight $SpaceWeight -IoWeight $IoWeight
         $initialScores[$csv.Name] = $s.HappinessScore
+        $initialCsvScores[$csv.Name] = $s
     }
 
     # Mutable simulated CSV state keyed by CSV Name
@@ -174,7 +177,39 @@ function Find-StorageMigrationCandidates {
         }
     }
 
-    $scheduledVMs = [System.Collections.Generic.HashSet[string]]::new()
+    # What a move of each VM would actually take along. Only the disks on the
+    # primary CSV are moved: disks deliberately placed elsewhere (e.g. SQL logs on
+    # another CSV, or pass-through disks) stay there, and they free no space here.
+    $moveInfo = @{}
+    foreach ($vm in $Snapshot.VMs) {
+        $onSource  = @($vm.VHDs | Where-Object { $null -ne $_ -and $_.CSV -eq $vm.PrimaryCSV })
+        $elsewhere = @($vm.VHDs | Where-Object { $null -ne $_ -and $_.CSV -ne $vm.PrimaryCSV })
+        $isSplit   = $elsewhere.Count -gt 0
+        # A partial move names each file, which can't express a checkpoint chain
+        $hasCheckpoint = @($onSource | Where-Object { $_.Path -like '*.avhd*' }).Count -gt 0
+        if ($isSplit -and $hasCheckpoint) {
+            Write-Verbose "  '$($vm.VMName)' has disks on several CSVs and a checkpoint — not considered for storage moves until the checkpoint is merged."
+        }
+        $moveInfo[$vm.VMName] = [PSCustomObject]@{
+            SizeGB   = if ($isSplit) { [double]($onSource | Measure-Object -Property SizeGB -Sum).Sum } else { $vm.TotalVhdGB }
+            VHDCount = $onSource.Count
+            VHDPaths = if ($isSplit) { @($onSource | ForEach-Object { $_.Path }) } else { @() }
+            Movable  = -not ($isSplit -and $hasCheckpoint)
+        }
+    }
+
+    # Helper: is a CSV below the trigger threshold? The combined score alone is not
+    # enough — a completely full CSV with good latency still scores 30. Latency is
+    # only considered for destinations: the planner can't predict how much latency a
+    # move would remove, so a slow CSV with free space never triggers one by itself.
+    $isUnhappy = {
+        param($score, [switch]$AsDestination)
+        ($score.HappinessScore -lt $happinessThreshold) -or
+        ($SpaceWeight -gt 0 -and $score.SpaceHappiness -lt $happinessThreshold) -or
+        ($AsDestination -and $IoWeight -gt 0 -and $null -ne $score.IoHappiness -and $score.IoHappiness -lt $happinessThreshold)
+    }
+
+    $scheduledVMs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $migrations   = [System.Collections.Generic.List[PSCustomObject]]::new()
 
     # ════════════════════════════════════════════════════════════════════════════
@@ -208,13 +243,16 @@ function Find-StorageMigrationCandidates {
                     $vm = $Snapshot.VMs | Where-Object { $_.VMName -eq $vmName }
                     if (-not $vm) { continue }
 
+                    $move = $moveInfo[$vmName]
+                    if (-not $move.Movable) { continue }
+
                     $srcName = $vmCsvName[$vmName]
                     $simSrcForVm = $simCsvs[$srcName]
                     if (-not $simSrcForVm) { continue }
 
                     $candidates = $simCsvs.Values | Where-Object {
                         $_.Name -ne $srcName -and
-                        ($_.FreeGB - $vm.TotalVhdGB) -ge $MinFreeGBReserve
+                        ($_.FreeGB - $move.SizeGB) -ge $MinFreeGBReserve
                     }
 
                     foreach ($dst in $candidates) {
@@ -230,7 +268,7 @@ function Find-StorageMigrationCandidates {
                         $severityDrop = $currentSeverity - (& $csvRuleSeverity $rule $hypothetical)
                         if ($severityDrop -le 0) { continue }   # no progress on this rule
 
-                        $dstFreeAfter = $dst.FreeGB - $vm.TotalVhdGB
+                        $dstFreeAfter = $dst.FreeGB - $move.SizeGB
                         $dstSimCopy   = [PSCustomObject]@{
                             Name = $dst.Name; TotalGB = $dst.TotalGB
                             FreeGB = $dstFreeAfter; LatencyMs = $dst.LatencyMs
@@ -243,7 +281,7 @@ function Find-StorageMigrationCandidates {
                             $bestFixScore        = $projectedDstScore
                             $newSeverity         = $currentSeverity - $severityDrop
 
-                            $srcFreeAfter = $simSrcForVm.FreeGB + $vm.TotalVhdGB
+                            $srcFreeAfter = $simSrcForVm.FreeGB + $move.SizeGB
                             $srcSimCopy   = [PSCustomObject]@{
                                 Name = $simSrcForVm.Name; TotalGB = $simSrcForVm.TotalGB
                                 FreeGB = $srcFreeAfter; LatencyMs = $simSrcForVm.LatencyMs
@@ -251,15 +289,16 @@ function Find-StorageMigrationCandidates {
                             $projectedSrcScore = & $scoreSimCsv $srcSimCopy
 
                             $bestFix = [PSCustomObject]@{
-                                VMName             = $vmName
+                                VMName             = $vm.VMName
                                 VMId               = $vm.VMId
                                 HostNode           = $vm.HostNode
                                 SourceCSV          = $simSrcForVm.Path
                                 SourceCSVName      = $simSrcForVm.Name
                                 DestinationCSV     = $dst.Path
                                 DestinationCSVName = $dst.Name
-                                VHDCount           = $vm.VHDs.Count
-                                TotalVhdGB         = $vm.TotalVhdGB
+                                VHDCount           = $move.VHDCount
+                                VHDPaths           = $move.VHDPaths
+                                TotalVhdGB         = $move.SizeGB
                                 SourceFreeGBBefore = [Math]::Round($simSrcForVm.FreeGB, 1)
                                 SourceFreeGBAfter  = [Math]::Round($srcFreeAfter, 1)
                                 DestFreeGBBefore   = [Math]::Round($dst.FreeGB, 1)
@@ -299,7 +338,7 @@ function Find-StorageMigrationCandidates {
     # ════════════════════════════════════════════════════════════════════════════
     # Collect unhappy CSVs — re-evaluated each outer iteration via simulated state
     $unhappyCsvNames = $initialScores.GetEnumerator() |
-                       Where-Object { $_.Value -lt $happinessThreshold } |
+                       Where-Object { & $isUnhappy $initialCsvScores[$_.Key] } |
                        Sort-Object Value |
                        Select-Object -ExpandProperty Key
 
@@ -317,8 +356,9 @@ function Find-StorageMigrationCandidates {
             if (-not $simSrc) { break }
 
             # Re-score against current simulated state; stop if already fixed
-            $currentSrcScore = & $scoreSimCsv $simSrc
-            if ($currentSrcScore -ge $happinessThreshold) { break }
+            $currentSrc      = Measure-CsvHappiness -CsvMetrics $simSrc -SpaceWeight $SpaceWeight -IoWeight $IoWeight
+            $currentSrcScore = $currentSrc.HappinessScore
+            if (-not (& $isUnhappy $currentSrc)) { break }
 
             # VMs whose primary storage is on this CSV, not yet scheduled, and not
             # pinned to Manual automation
@@ -333,10 +373,13 @@ function Find-StorageMigrationCandidates {
             $bestImprovement = 0.0
 
             foreach ($vm in $vmsOnSrc) {
+                $move = $moveInfo[$vm.VMName]
+                if (-not $move.Movable) { continue }
+
                 # Candidate destinations: enough headroom after receiving this VM
                 $candidates = $simCsvs.Values | Where-Object {
                     $_.Name -ne $srcName -and
-                    ($_.FreeGB - $vm.TotalVhdGB) -ge $MinFreeGBReserve
+                    ($_.FreeGB - $move.SizeGB) -ge $MinFreeGBReserve
                 }
 
                 foreach ($dst in $candidates) {
@@ -352,7 +395,7 @@ function Find-StorageMigrationCandidates {
                     if ($impact.HasHardViolation) { continue }
 
                     # Simulate source after VM departs
-                    $srcFreeAfter = $simSrc.FreeGB + $vm.TotalVhdGB
+                    $srcFreeAfter = $simSrc.FreeGB + $move.SizeGB
                     $srcSimCopy   = [PSCustomObject]@{
                         Name = $simSrc.Name; TotalGB = $simSrc.TotalGB
                         FreeGB = $srcFreeAfter; LatencyMs = $simSrc.LatencyMs
@@ -360,12 +403,13 @@ function Find-StorageMigrationCandidates {
                     $projectedSrcScore = (Measure-CsvHappiness -CsvMetrics $srcSimCopy -SpaceWeight $SpaceWeight -IoWeight $IoWeight).HappinessScore
 
                     # Simulate destination after VM arrives
-                    $dstFreeAfter = $dst.FreeGB - $vm.TotalVhdGB
+                    $dstFreeAfter = $dst.FreeGB - $move.SizeGB
                     $dstSimCopy   = [PSCustomObject]@{
                         Name = $dst.Name; TotalGB = $dst.TotalGB
                         FreeGB = $dstFreeAfter; LatencyMs = $dst.LatencyMs
                     }
-                    $projectedDstScore = (Measure-CsvHappiness -CsvMetrics $dstSimCopy -SpaceWeight $SpaceWeight -IoWeight $IoWeight).HappinessScore
+                    $projectedDst      = Measure-CsvHappiness -CsvMetrics $dstSimCopy -SpaceWeight $SpaceWeight -IoWeight $IoWeight
+                    $projectedDstScore = $projectedDst.HappinessScore
 
                     # Never plan a happiness-based move that pushes the DESTINATION
                     # below the aggression threshold — whether it was already unhappy
@@ -374,7 +418,7 @@ function Find-StorageMigrationCandidates {
                     # rule-compliance fixes are exempt from this (see that pass's own
                     # comment) since a hard-rule violation must be resolved regardless
                     # of the happiness cost.
-                    if ($projectedDstScore -lt $happinessThreshold) { continue }
+                    if (& $isUnhappy $projectedDst -AsDestination) { continue }
 
                     # Apply rule-aware adjustment to the source-relief score used for selection
                     $adjustedSrcScore = $projectedSrcScore
@@ -393,8 +437,9 @@ function Find-StorageMigrationCandidates {
                             SourceCSVName      = $simSrc.Name
                             DestinationCSV     = $dst.Path
                             DestinationCSVName = $dst.Name
-                            VHDCount           = $vm.VHDs.Count
-                            TotalVhdGB         = $vm.TotalVhdGB
+                            VHDCount           = $move.VHDCount
+                            VHDPaths           = $move.VHDPaths
+                            TotalVhdGB         = $move.SizeGB
                             SourceFreeGBBefore = [Math]::Round($simSrc.FreeGB, 1)
                             SourceFreeGBAfter  = [Math]::Round($srcFreeAfter, 1)
                             DestFreeGBBefore   = [Math]::Round($dst.FreeGB, 1)

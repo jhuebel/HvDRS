@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     function Invoke-RestMethod { param($Uri, $Method, $Body, $ContentType) }
     function New-EventLog { param($LogName, $Source) }
     function Write-EventLog { param($LogName, $Source, $EntryType, $EventId, $Message) }

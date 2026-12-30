@@ -1,4 +1,4 @@
-function Get-StorageSnapshot {
+﻿function Get-StorageSnapshot {
     <#
     .SYNOPSIS
         Collects a point-in-time storage snapshot from a Failover Cluster:
@@ -40,7 +40,7 @@ function Get-StorageSnapshot {
 
     # ── Cluster Shared Volumes ─────────────────────────────────────────────────
     Write-Verbose "[StorageSnapshot] Enumerating CSVs on '$ClusterName'..."
-    $clusterCsvs = Get-ClusterSharedVolume -Cluster $ClusterName -ErrorAction Stop
+    $clusterCsvs = @(Get-ClusterSharedVolume -Cluster $ClusterName -ErrorAction Stop)
     $upNodes     = @(Get-ClusterNode -Cluster $ClusterName |
                      Where-Object { $_.State -eq 'Up' } |
                      Select-Object -ExpandProperty Name)

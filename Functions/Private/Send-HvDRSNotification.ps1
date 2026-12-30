@@ -1,4 +1,4 @@
-function Test-HvDrsEventLogSourceExists {
+﻿function Test-HvDrsEventLogSourceExists {
     <#
     .SYNOPSIS
         Thin wrapper around [System.Diagnostics.EventLog]::SourceExists so

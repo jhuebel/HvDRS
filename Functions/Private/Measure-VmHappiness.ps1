@@ -1,4 +1,4 @@
-function Measure-VmHappiness {
+﻿function Measure-VmHappiness {
     <#
     .SYNOPSIS
         Calculates a VM Happiness Score (0–100) based on CPU and memory resource satisfaction.
@@ -78,4 +78,28 @@ function Measure-VmHappiness {
         MemHappiness   = [Math]::Round($memHappiness, 1)
         HappinessScore = [Math]::Round($combined, 1)
     }
+}
+
+function Test-HvDRSVmUnhappy {
+    <#
+    .SYNOPSIS
+        Decides whether a Measure-VmHappiness result is below the trigger threshold.
+
+    .DESCRIPTION
+        True when the combined score OR either resource on its own is below
+        -Threshold. The combined score alone is not enough: at equal weights a VM
+        completely starved of one resource but satisfied on the other still scores
+        50. A resource whose weight is 0 is ignored.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [PSCustomObject]$Score,
+        [Parameter(Mandatory)] [float]$Threshold,
+        [float]$CpuWeight    = 0.5,
+        [float]$MemoryWeight = 0.5
+    )
+
+    ($Score.HappinessScore -lt $Threshold) -or
+    ($CpuWeight    -gt 0 -and $Score.CpuHappiness -lt $Threshold) -or
+    ($MemoryWeight -gt 0 -and $Score.MemHappiness -lt $Threshold)
 }

@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for Test-AffinityCompliance.
     No FailoverClusters or Hyper-V modules are required.

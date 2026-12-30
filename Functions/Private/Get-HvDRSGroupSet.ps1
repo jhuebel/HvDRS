@@ -1,4 +1,4 @@
-function Get-HvDRSGroupSet {
+﻿function Get-HvDRSGroupSet {
     [CmdletBinding()]
     param(
         [string]$ClusterName = '',

@@ -1,4 +1,4 @@
-$script:HvDRSDefaultAutomationOverridesPath = Join-Path (Get-HvDRSDataRoot) 'HvDRS\automation-overrides.json'
+﻿$script:HvDRSDefaultAutomationOverridesPath = Join-Path (Get-HvDRSDataRoot) 'HvDRS\automation-overrides.json'
 
 function Set-HvDRSVMAutomationLevel {
     <#

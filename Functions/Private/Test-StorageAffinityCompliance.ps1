@@ -1,4 +1,4 @@
-function Test-StorageAffinityCompliance {
+﻿function Test-StorageAffinityCompliance {
     <#
     .SYNOPSIS
         Checks the current VM-to-CSV storage placement against all configured storage

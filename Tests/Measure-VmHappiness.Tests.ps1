@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     . "$PSScriptRoot\Helpers\New-TestObjects.ps1"
     . "$PSScriptRoot\..\Functions\Private\Measure-VmHappiness.ps1"
 }

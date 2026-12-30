@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Stages and publishes the HVDRS module to PowerShell Gallery (or another NuGet repository).

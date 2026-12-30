@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for Invoke-HvDrsProTipProbe.
     All collaborators (Invoke-HvDRS, ConvertTo-HvDrsProTip, Resolve-VmmIdentity,

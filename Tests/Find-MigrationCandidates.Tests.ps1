@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     # Stub Get-ClusterOwnerNode so Pester can mock it on machines without the
     # FailoverClusters module installed (e.g. developer workstations / CI agents).
     if (-not (Get-Command Get-ClusterOwnerNode -ErrorAction SilentlyContinue)) {
@@ -577,5 +577,42 @@ Describe 'Find-MigrationCandidates' {
             { Find-MigrationCandidates -Snapshot $snap -AggressionLevel 3 -RuleSet @($rule) -ClusterName 'TEST' } |
                 Should -Not -Throw
         }
+    }
+}
+
+Describe 'Find-MigrationCandidates single-resource starvation and name case' {
+
+    BeforeAll {
+        Mock Get-ClusterOwnerNode { throw 'no owner data' }
+        $script:idle = New-HostMetrics -Name 'NODE2' -CpuUtil 5.0
+        $script:busy = New-HostMetrics -Name 'NODE1' -CpuUtil 100.0
+    }
+
+    It 'moves a VM starved only of CPU at level <Level>' -ForEach @(@{ Level = 1 }, @{ Level = 2 }, @{ Level = 3 }) {
+        $snap = New-Snapshot -Nodes @($busy, $idle) -VMs @(New-VmMetrics -Name 'VM1' -CpuUtil 100.0)
+        @(Find-MigrationCandidates -Snapshot $snap -AggressionLevel $Level -ClusterName 'C' | Where-Object { $_ }).Count | Should -Be 1
+    }
+
+    It 'moves a VM starved only of memory at the default level' {
+        $snap = New-Snapshot -Nodes @((New-HostMetrics -Name 'NODE1'), $idle) -VMs @(New-VmMetrics -Name 'VM1' -Pressure 200)
+        @(Find-MigrationCandidates -Snapshot $snap -ClusterName 'C' | Where-Object { $_ }).Count | Should -Be 1
+    }
+
+    It 'ignores a resource whose weight is 0' {
+        $snap = New-Snapshot -Nodes @($busy, $idle) -VMs @(New-VmMetrics -Name 'VM1' -CpuUtil 100.0)
+        @(Find-MigrationCandidates -Snapshot $snap -CpuWeight 0 -MemoryWeight 1 -ClusterName 'C' | Where-Object { $_ }).Count | Should -Be 0
+    }
+
+    It 'schedules a VM once when a rule spells its name in another case' {
+        $snap = New-Snapshot -Nodes @($busy, $idle, (New-HostMetrics -Name 'NODE3' -CpuUtil 5.0)) -VMs @(New-VmMetrics -Name 'SQL-01' -CpuUtil 100.0 -Pressure 200)
+        $rule = [PSCustomObject]@{ RuleId = 'r'; Name = 'R'; Type = 'VmHostAntiAffinity'; Enforced = $true; VMs = @('sql-01'); Hosts = @('NODE1') }
+        $result = @(Find-MigrationCandidates -Snapshot $snap -RuleSet @($rule) -ClusterName 'C')
+        $result.Count | Should -Be 1
+        $result[0].VMName | Should -BeExactly 'SQL-01'
+    }
+
+    It 'never moves a pinned VM whose pin is spelled in another case' {
+        $snap = New-Snapshot -Nodes @($busy, $idle) -VMs @(New-VmMetrics -Name 'SQL-01' -CpuUtil 100.0)
+        @(Find-MigrationCandidates -Snapshot $snap -ExcludedVMs 'sql-01' -ClusterName 'C' | Where-Object { $_ }).Count | Should -Be 0
     }
 }

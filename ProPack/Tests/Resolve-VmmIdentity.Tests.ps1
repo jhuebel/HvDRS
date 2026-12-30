@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for Resolve-VmmIdentity / Test-HvDrsHostNameMatch.
     Get-SCVirtualMachine and Get-SCVMHost are stubbed and mocked, since the real

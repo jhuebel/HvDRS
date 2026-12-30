@@ -1,4 +1,4 @@
-function Enable-HvDRSMaintenance {
+﻿function Enable-HvDRSMaintenance {
     <#
     .SYNOPSIS
         Drops a maintenance lock file that causes HvDRS to skip all live migrations.
@@ -116,6 +116,12 @@ function Enter-HvDRSNodeMaintenance {
         hard/soft affinity-rule impact — see Find-EvacuationDestination) and
         live-migrates each VM to the best-scoring valid destination via
         Move-ClusterVirtualMachineRole.
+
+        VMs tied together by an enforced VmVmAffinity rule are moved to the same
+        destination, one after the other.
+
+        If no metrics could be collected from the node, the function throws rather
+        than treating the node as empty.
 
         If any VM cannot be evacuated (e.g. a hard host-affinity rule leaves no
         valid destination, or the migration itself fails), the node is NOT paused
@@ -250,7 +256,16 @@ function Enter-HvDRSNodeMaintenance {
         $snapshot = Get-ClusterSnapshot -ClusterName $ClusterName -SampleCount $SampleCount -SampleIntervalSeconds $SampleIntervalSeconds
         $ruleSet  = Get-AffinityRuleSet -Path $RulesPath -ClusterName $ClusterName
 
-        $vmsToEvacuate = @($snapshot.VMs | Where-Object { $_.HostNode -eq $NodeName })
+        $ruleSet  = @($ruleSet)   # a single rule is a bare object with no .Count in 5.1
+
+        # A node missing from the snapshot looks exactly like an empty one, so
+        # going on would pause it with its VMs still running there.
+        if (-not ($snapshot.Nodes | Where-Object { $_.NodeName -eq $NodeName })) {
+            throw "No metrics were collected from '$NodeName', so its VMs can't be determined. It was not evacuated or paused. Check that the name is right, the node is Up (not already paused), and WinRM is reachable."
+        }
+
+        $vmsToEvacuate = @(Get-HvDRSEvacuationOrder -Snapshot $snapshot -NodeName $NodeName -RuleSet $ruleSet)
+        $notMoved      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
         if ($vmsToEvacuate.Count -eq 0) {
             Write-Host "No running VMs found on '$NodeName'."
@@ -262,6 +277,22 @@ function Enter-HvDRSNodeMaintenance {
         $allPlaced = $true
 
         foreach ($vm in $vmsToEvacuate) {
+            # Don't move a VM away from an affinity companion that has to stay
+            $stuck = @(Get-HvDRSAffinityCompanion -VMName $vm.VMName -Snapshot $snapshot -NodeName $NodeName -RuleSet $ruleSet |
+                       Where-Object { $notMoved.Contains($_) })
+            if ($stuck.Count -gt 0) {
+                $allPlaced = $false
+                [void]$notMoved.Add($vm.VMName)
+                Write-Warning "'$($vm.VMName)' stays on '$NodeName' — an enforced affinity rule ties it to '$($stuck -join "', '")', which could not be moved."
+                $results.Add([PSCustomObject]@{
+                    VMName          = $vm.VMName
+                    DestinationNode = $null
+                    Succeeded       = $false
+                    Message         = "Skipped: affinity companion '$($stuck -join "', '")' was not moved"
+                })
+                continue
+            }
+
             $dest = Find-EvacuationDestination -VM $vm -Snapshot $snapshot -ExcludeNode $NodeName `
                                                -RuleSet $ruleSet -CpuWeight $CpuWeight -MemoryWeight $MemoryWeight `
                                                -MaxDestinationNetworkUtil $MaxDestinationNetworkUtil `
@@ -272,6 +303,7 @@ function Enter-HvDRSNodeMaintenance {
 
             if (-not $dest) {
                 $allPlaced = $false
+                [void]$notMoved.Add($vm.VMName)
                 Write-Warning "No valid destination found for '$($vm.VMName)' — it will remain on '$NodeName'."
                 $results.Add([PSCustomObject]@{
                     VMName          = $vm.VMName
@@ -286,11 +318,18 @@ function Enter-HvDRSNodeMaintenance {
                       $vm.VMName, $NodeName, $dest.DestinationNode, $dest.ProjectedScore
 
             if (-not $PSCmdlet.ShouldProcess($vm.VMName, $action)) {
+                # Under -WhatIf keep previewing as if it moved; a "No" at the
+                # -Confirm prompt leaves the VM here, so the node can't be paused.
+                if (-not $WhatIfPreference) {
+                    $allPlaced   = $false
+                    $vm.HostNode = $NodeName
+                    [void]$notMoved.Add($vm.VMName)
+                }
                 $results.Add([PSCustomObject]@{
                     VMName          = $vm.VMName
                     DestinationNode = $dest.DestinationNode
                     Succeeded       = $false
-                    Message         = 'Skipped (-WhatIf)'
+                    Message         = if ($WhatIfPreference) { 'Skipped (-WhatIf)' } else { 'Declined' }
                 })
                 continue
             }
@@ -306,7 +345,9 @@ function Enter-HvDRSNodeMaintenance {
                     Message         = 'Migrated'
                 })
             } catch {
-                $allPlaced = $false
+                $allPlaced   = $false
+                $vm.HostNode = $NodeName   # Find-EvacuationDestination assumed it moved
+                [void]$notMoved.Add($vm.VMName)
                 Write-Warning "Migration of '$($vm.VMName)' to '$($dest.DestinationNode)' failed: $_"
                 $results.Add([PSCustomObject]@{
                     VMName          = $vm.VMName
@@ -326,7 +367,9 @@ function Enter-HvDRSNodeMaintenance {
         # separately (Move-ClusterGroup, Start-VM elsewhere, etc.).
         $otherRoles = @()
         try {
-            $handledRoleNames = @($vmsToEvacuate | ForEach-Object { "Virtual Machine $($_.VMName)" })
+            # The role is normally named after the VM; "Virtual Machine <name>" is
+            # its resource, but a role can carry that name too.
+            $handledRoleNames = @($vmsToEvacuate | ForEach-Object { $_.VMName; "Virtual Machine $($_.VMName)" })
             $otherRoles = @(Get-ClusterGroup -Cluster $ClusterName -ErrorAction Stop | Where-Object {
                 $_.OwnerNode.Name -eq $NodeName -and $handledRoleNames -notcontains $_.Name
             } | ForEach-Object {

@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for the public group CRUD functions:
         Add-HvDRSGroup

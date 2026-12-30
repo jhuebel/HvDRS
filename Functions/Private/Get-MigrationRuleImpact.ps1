@@ -1,4 +1,4 @@
-function Get-MigrationRuleImpact {
+﻿function Get-MigrationRuleImpact {
     <#
     .SYNOPSIS
         Evaluates whether a proposed live migration would break, fix, or be neutral
@@ -11,6 +11,8 @@ function Get-MigrationRuleImpact {
           Break (currently satisfied → will be violated):
             Hard rule → HasHardViolation = $true  (caller should exclude this destination)
             Soft rule → HasSoftViolation = $true  (caller should apply a score penalty)
+
+          Worsen (already violated → violated by more members): treated like a break.
 
           Fix (currently violated → will be satisfied):
             → FixesViolation = $true  (caller should apply a score bonus)
@@ -80,7 +82,7 @@ function Get-MigrationRuleImpact {
                 $wasSatisfied  = $currentHosts.Count -le 1
                 $willSatisfied = $simHosts.Count     -le 1
 
-                if ($wasSatisfied -and -not $willSatisfied) {
+                if ($simHosts.Count -gt $currentHosts.Count) {   # breaks it, or spreads it further
                     $msg = "Breaks $severity affinity rule '$($rule.Name)' — members would span: $($simHosts -join ', ')"
                     if ($rule.Enforced) { $hardReasons.Add($msg) } else { $softReasons.Add($msg) }
                 } elseif (-not $wasSatisfied -and $willSatisfied) {
@@ -98,8 +100,13 @@ function Get-MigrationRuleImpact {
                 $wasSatisfied  = $currentConflicts.Count -eq 0
                 $willSatisfied = $simConflicts.Count     -eq 0
 
-                if ($wasSatisfied -and -not $willSatisfied) {
-                    $peer = ($simConflicts[0].Group | Where-Object { $_ -ne $VMName })[0]
+                # Members beyond one per location; comparing the count also catches
+                # a move that makes an already-violated rule worse.
+                $currentExcess = ($currentConflicts | ForEach-Object { $_.Count - 1 } | Measure-Object -Sum).Sum
+                $simExcess     = ($simConflicts     | ForEach-Object { $_.Count - 1 } | Measure-Object -Sum).Sum
+
+                if ($simExcess -gt $currentExcess) {
+                    $peer = @(($simConflicts | Where-Object { $_.Name -eq $DestinationNode }).Group | Where-Object { $_ -ne $VMName })[0]
                     $msg  = "Breaks $severity anti-affinity rule '$($rule.Name)' — '$VMName' would share '$DestinationNode' with '$peer'"
                     if ($rule.Enforced) { $hardReasons.Add($msg) } else { $softReasons.Add($msg) }
                 } elseif (-not $wasSatisfied -and $willSatisfied) {

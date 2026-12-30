@@ -1,4 +1,4 @@
-function Test-AffinityCompliance {
+﻿function Test-AffinityCompliance {
     <#
     .SYNOPSIS
         Checks the current cluster placement against all configured affinity rules

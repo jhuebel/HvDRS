@@ -1,4 +1,4 @@
-function New-HvDrsScriptApi {
+﻿function New-HvDrsScriptApi {
     <#
     .SYNOPSIS
         Thin wrapper around the 'MOM.ScriptAPI' COM object so Invoke-HvDrsProTipProbe

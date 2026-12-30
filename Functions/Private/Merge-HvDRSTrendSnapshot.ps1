@@ -1,4 +1,4 @@
-function Merge-HvDRSTrendSnapshot {
+﻿function Merge-HvDRSTrendSnapshot {
     <#
     .SYNOPSIS
         Smooths a cluster snapshot's load-sensitive fields over a rolling window of
@@ -131,8 +131,8 @@ function Merge-HvDRSTrendSnapshot {
     [PSCustomObject]@{
         ClusterName = $Snapshot.ClusterName
         Timestamp   = $Snapshot.Timestamp
-        Nodes       = $trendedNodes
-        VMs         = $trendedVMs
+        Nodes       = @($trendedNodes)
+        VMs         = @($trendedVMs)
     }
 }
 

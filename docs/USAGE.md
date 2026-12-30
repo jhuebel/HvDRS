@@ -75,6 +75,10 @@ Invoke-HvDRS
 | 4 | Score < 60 | +15 pts | Proactive |
 | 5 | Score < 70 | +10 pts | Aggressive — favor balance over stability |
 
+A VM triggers when its combined score, its CPU happiness or its memory happiness is below the threshold (a resource with weight 0 is ignored). The minimum improvement is always measured on the combined score.
+
+If a move fails, or you decline it at a `-Confirm` prompt, later moves in the same pass that relied on it are skipped and replanned next time: moves onto the node it should have left, and moves that would now break an enforced rule.
+
 ---
 
 ## Common Scenarios
@@ -245,6 +249,8 @@ If any VM on the node has no valid destination (e.g. a hard `VmHostAffinity` rul
 
 For the duration of the evacuation, `Enter-HvDRSNodeMaintenance` holds the same HVDRS maintenance lock `Enable-HvDRSMaintenance` uses (`-MaintenanceLockFile`, same default path), so a concurrently-scheduled `Invoke-HvDRS`/`Invoke-HvStorageDRS` pass can't migrate a VM back onto the node while it's still being drained. If the cluster was already in a maintenance window before the call, that state is left as-is; otherwise the lock is released once the evacuation finishes (whether or not the node ends up paused). `-WhatIf` never actually takes the lock.
 
+VMs tied together by an enforced `VmVmAffinity` rule are evacuated as a group, one after the other, to a node with room for all of them. If one member can't be moved, the members still waiting stay with it. If no metrics could be collected from the node (WinRM down, wrong name, already paused), the function throws instead of treating the node as empty.
+
 Only VMs the snapshot reports as **Running** are evacuated. Stopped/saved VMs and any other (non-VM) cluster role still owned by the node — a file share witness, a generic service, a SQL AG listener — are not moved by this function; pausing the node doesn't move them either. They're surfaced via a console warning and the returned object's `OtherRolesOnNode` property (`Name`, `GroupType`) rather than silently left behind, so you know to handle them separately before taking the node down.
 
 ---
@@ -387,6 +393,10 @@ Invoke-HvStorageDRS
 Unlike compute rebalancing (which moves at most one VM per pass), a badly-unhappy CSV can have more than one VM moved off it in the same pass: after each planned move, the source CSV is re-scored against the simulated (post-move) state, and another move is planned if it's still below the aggression threshold and a beneficial one is available — one 200 GB VM rarely brings a multi-terabyte CSV's space score up on its own.
 
 A candidate destination is never chosen if accepting the VM would leave *it* below the aggression threshold — whether it was already unhappy (piling more load onto a struggling CSV) or the move alone would make it so. HvStorageDRS won't fix one CSV by breaking another. (This guard applies only to happiness-driven moves; a hard storage-affinity-rule compliance fix is applied regardless of the happiness cost, same as compute.)
+
+**What triggers a move:** a combined score or a space happiness below the threshold. High latency alone never does, because the planner can't predict how much latency a move would remove; it prints a warning instead. A CSV with bad latency is never chosen as a destination.
+
+**VMs with disks on several CSVs:** only the disks on the CSV being relieved are moved. The other disks and the VM's configuration files stay where they are. Such a VM is skipped while it has a checkpoint.
 
 ### Common Scenarios
 
@@ -687,7 +697,7 @@ The payload carries `ClusterName`, `GeneratedAt`, `Mode`, `RecommendationCount`,
 
 ### The cluster looks balanced but VMs are still slow
 
-Lower the aggression level. If most VMs are scoring 50–60, level 3 won't trigger because it only fires below 50. Try level 4 or 5 and monitor for excessive migration churn.
+If most VMs are scoring 50–60, level 3 won't trigger unless their CPU or memory happiness on its own is below 50. Try level 4 or 5 and monitor for excessive migration churn.
 
 ### Too many migrations are triggering on minor load spikes
 

@@ -1,4 +1,4 @@
-function Find-MigrationCandidates {
+﻿function Find-MigrationCandidates {
     <#
     .SYNOPSIS
         Identifies VMs that would benefit from Live Migration and selects optimal destination nodes,
@@ -15,7 +15,8 @@ function Find-MigrationCandidates {
           subsequent decisions account for them.
 
         Pass 2 — Happiness (load balancing)
-          Each VM below the aggression-level happiness threshold is evaluated against every
+          Each VM whose combined score, CPU happiness or memory happiness is below
+          the aggression-level threshold is evaluated against every
           candidate destination node. The rule impact of each proposed move is checked:
             • Hard violation → destination excluded.
             • Soft violation → configurable score penalty applied to the projected happiness.
@@ -71,7 +72,7 @@ function Find-MigrationCandidates {
         [string]$ClusterName
     )
 
-    $excluded = [System.Collections.Generic.HashSet[string]]::new([string[]]$ExcludedVMs)
+    $excluded = [System.Collections.Generic.HashSet[string]]::new([string[]]$ExcludedVMs, [System.StringComparer]::OrdinalIgnoreCase)
 
     # Aggression level → [happiness threshold, minimum improvement to trigger migration]
     $thresholds = @{
@@ -111,7 +112,7 @@ function Find-MigrationCandidates {
     $simPlacement = @{}
     foreach ($vm in $Snapshot.VMs) { $simPlacement[$vm.VMName] = $vm.HostNode }
 
-    $scheduledVMs = [System.Collections.Generic.HashSet[string]]::new()
+    $scheduledVMs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $migrations   = [System.Collections.Generic.List[PSCustomObject]]::new()
 
     # ── Helper: simulate a VM on a candidate node and score it ────────────────
@@ -296,7 +297,7 @@ function Find-MigrationCandidates {
                             $currentScoreObj     = $vmScores | Where-Object { $_.VMName -eq $vmName }
                             $newSeverity         = $currentSeverity - $severityDrop
                             $bestFix = [PSCustomObject]@{
-                                VMName             = $vmName
+                                VMName             = $vm.VMName
                                 VMId               = $vm.VMId
                                 SourceNode         = $simPlacement[$vmName]
                                 DestinationNode    = $candidate.NodeName
@@ -335,7 +336,7 @@ function Find-MigrationCandidates {
     # PASS 2 — Happiness-based migrations (load balancing)
     # ════════════════════════════════════════════════════════════════════════════
     $unhappyVMs = $vmScores |
-                  Where-Object { $_.HappinessScore -lt $happinessThreshold } |
+                  Where-Object { Test-HvDRSVmUnhappy -Score $_ -Threshold $happinessThreshold -CpuWeight $CpuWeight -MemoryWeight $MemoryWeight } |
                   Sort-Object HappinessScore   # most unhappy first
 
     foreach ($score in $unhappyVMs) {

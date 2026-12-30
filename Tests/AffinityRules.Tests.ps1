@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for the public affinity-rule CRUD functions:
         Add-HvDRSAffinityRule
@@ -423,6 +423,19 @@ Describe 'Per-cluster scoping' {
 }
 
 Describe 'Group expansion in Get-AffinityRuleSet' {
+
+    It 'counts a VM once when the rule and the group spell its name in different case' {
+        Add-HvDRSGroup -ClusterName 'CLUSTER1' -Name 'G' -Type Vm -Members 'sql-01','sql-02' -GroupsPath $testGroupsPath | Out-Null
+        Add-HvDRSAffinityRule -ClusterName 'CLUSTER1' -Name 'R' -Type 'VmVmAntiAffinity' -VMs 'SQL-01' -VMGroups 'G' -RulesPath $testRulesPath | Out-Null
+        $rule = Get-AffinityRuleSet -Path $testRulesPath -GroupsPath $testGroupsPath -ClusterName 'CLUSTER1'
+        $rule.VMs | Should -Be @('SQL-01', 'sql-02')
+    }
+
+    It 'takes the data root from HVDRS_DATA_ROOT when it is set' {
+        $previous = $env:HVDRS_DATA_ROOT
+        try { $env:HVDRS_DATA_ROOT = 'X:\shared'; Get-HvDRSDataRoot | Should -Be 'X:\shared' }
+        finally { $env:HVDRS_DATA_ROOT = $previous }
+    }
 
     It 'unions a VM group''s members into a rule''s VMs at read time' {
         Add-HvDRSGroup -ClusterName 'CLUSTER1' -Name 'SQL VMs' -Type Vm -Members @('SQL1','SQL2') -GroupsPath $testGroupsPath

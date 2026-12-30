@@ -1,4 +1,4 @@
-$script:HvDRSValidGroupTypes   = @('Vm', 'Host', 'Csv')
+﻿$script:HvDRSValidGroupTypes   = @('Vm', 'Host', 'Csv')
 $script:HvDRSDefaultGroupsPath = Join-Path (Get-HvDRSDataRoot) 'HvDRS\groups.json'
 
 function Add-HvDRSGroup {

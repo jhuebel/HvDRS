@@ -1,4 +1,4 @@
-function Get-HvDRSAutomationOverrideSet {
+﻿function Get-HvDRSAutomationOverrideSet {
     [CmdletBinding()]
     param(
         [string]$ClusterName = '',

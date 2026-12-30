@@ -1,4 +1,4 @@
-#Requires -Module Pester
+﻿#Requires -Module Pester
 <#
     Unit tests for the public "collect a live snapshot and check compliance"
     wrapper functions:

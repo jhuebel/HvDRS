@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     . "$PSScriptRoot\Helpers\New-TestObjects.ps1"
 
     # Stub out everything Invoke-HvStorageDRS calls so this test exercises only
@@ -13,7 +13,7 @@ BeforeAll {
         param($ClusterName, $SampleCount, $SampleIntervalSeconds)
         New-StorageSnapshot -CSVs @(New-CsvMetrics -Name 'Volume1') -VMs @()
     }
-    function Move-VMStorage { param($ComputerName, $VMName, $DestinationStoragePath) }
+    function Move-VMStorage { param($ComputerName, $VMName, $DestinationStoragePath, $VHDs) }
     function Find-StorageMigrationCandidates {
         param($Snapshot, $AggressionLevel, $SpaceWeight, $IoWeight, $MinFreeGBReserve,
               $RuleSet, $SoftRuleViolationPenalty, $RuleComplianceBonus, $ExcludedVMs)
@@ -21,6 +21,7 @@ BeforeAll {
     }
 
     . "$PSScriptRoot\..\Functions\Private\Measure-CsvHappiness.ps1"
+    . "$PSScriptRoot\..\Functions\Private\Get-StorageMigrationRuleImpact.ps1"
     . "$PSScriptRoot\..\Functions\Public\Invoke-HvStorageDRS.ps1"
 
     function New-StorageRecommendation {
@@ -194,5 +195,39 @@ Describe 'Invoke-HvStorageDRS -PassThru' {
 
         $result.Count | Should -Be 1
         $result[0].VMName | Should -Be 'VM1'
+    }
+}
+
+Describe 'Invoke-HvStorageDRS partial and dependent moves' {
+
+    BeforeEach {
+        Mock Get-StorageSnapshot { New-StorageSnapshot -CSVs @((New-CsvMetrics -Name 'Volume1'), (New-CsvMetrics -Name 'Volume2' -Path 'C:\ClusterStorage\Volume2')) -VMs @((New-VmStorageMetrics -Name 'VM1'), (New-VmStorageMetrics -Name 'VM2' -PrimaryCSV 'C:\ClusterStorage\Volume2')) }
+    }
+
+    It 'moves only the listed disks when the VM also has disks elsewhere' {
+        Mock Find-StorageMigrationCandidates {
+            New-StorageRecommendation | Add-Member VHDPaths @('C:\ClusterStorage\Volume1\a\disk.vhdx', 'C:\ClusterStorage\Volume1\b\disk.vhdx') -PassThru
+        }
+        Mock Move-VMStorage { $script:map = $VHDs; $script:whole = $DestinationStoragePath }
+        Invoke-HvStorageDRS -ClusterName 'C' -Confirm:$false 6>$null
+
+        $whole | Should -BeNullOrEmpty
+        $map.Count | Should -Be 2
+        $map[0].DestinationFilePath | Should -Be 'C:\ClusterStorage\Volume2\VM1\disk.vhdx'
+        $map[1].DestinationFilePath | Should -Be 'C:\ClusterStorage\Volume2\VM1\disk2\disk.vhdx'
+    }
+
+    It 'skips a move onto a CSV an earlier failed move should have freed' {
+        Mock Find-StorageMigrationCandidates { @((New-StorageRecommendation), (New-StorageRecommendation -VMName 'VM2' -SourceCSVName 'Volume2' -DestinationCSVName 'Volume1' -DestinationCSV 'C:\ClusterStorage\Volume1')) }
+        Mock Move-VMStorage { throw 'boom' }
+        Invoke-HvStorageDRS -ClusterName 'C' -Confirm:$false -WarningAction SilentlyContinue 6>$null
+        Should -Invoke Move-VMStorage -Times 1 -Exactly
+    }
+
+    It 'warns about a slow CSV that has free space' {
+        Mock Get-StorageSnapshot { New-StorageSnapshot -CSVs @(New-CsvMetrics -Name 'Slow' -LatencyMs 80) -VMs @() }
+        Mock Find-StorageMigrationCandidates { }
+        $w = Invoke-HvStorageDRS -ClusterName 'C' 6>$null 3>&1
+        "$w" | Should -BeLike "*'Slow' has high latency*"
     }
 }

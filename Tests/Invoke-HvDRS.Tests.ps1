@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     . "$PSScriptRoot\Helpers\New-TestObjects.ps1"
 
     # Stub out everything Invoke-HvDRS calls so this test exercises only its
@@ -34,6 +34,9 @@ BeforeAll {
         param($HistoryPath)
     }
 
+    . "$PSScriptRoot\..\Functions\Private\Measure-VmHappiness.ps1"
+    . "$PSScriptRoot\..\Functions\Private\Test-AffinityCompliance.ps1"
+    . "$PSScriptRoot\..\Functions\Private\Get-MigrationRuleImpact.ps1"
     . "$PSScriptRoot\..\Functions\Public\Invoke-HvDRS.ps1"
 
     function New-Recommendation {
@@ -238,5 +241,41 @@ Describe 'Invoke-HvDRS notifications' {
         Should -Invoke Send-HvDRSNotification -Times 1 -ParameterFilter {
             $WriteEventLog -eq $true -and $Payload.RecommendationCount -eq 1 -and $Payload.ExecutedCount -eq 1 -and $Payload.FailedCount -eq 0
         }
+    }
+}
+
+Describe 'Invoke-HvDRS pins and dependent moves' {
+
+    BeforeEach {
+        $script:script_nodes = @((New-HostMetrics -Name 'NODE1'), (New-HostMetrics -Name 'NODE2'), (New-HostMetrics -Name 'NODE3'))
+        Mock Get-ClusterSnapshot { New-Snapshot -Nodes $script_nodes -VMs @((New-VmMetrics -Name 'DC1' -HostNode 'NODE1'), (New-VmMetrics -Name 'DC2' -HostNode 'NODE2')) }
+        Mock Move-ClusterVirtualMachineRole { if ($Name -eq 'DC1') { throw 'boom' } }
+    }
+
+    It 'honors a Manual pin typed in a different case' {
+        Mock Get-HvDRSAutomationOverrideSet { [PSCustomObject]@{ VMName = 'dc2'; AutomationLevel = 'Manual' } }
+        Mock Find-MigrationCandidates { New-Recommendation -VMName 'DC2' -SourceNode 'NODE2' -DestinationNode 'NODE3' }
+        Invoke-HvDRS -ClusterName 'C' -Confirm:$false 6>$null
+        Should -Invoke Move-ClusterVirtualMachineRole -Times 0
+    }
+
+    It 'skips a move onto a node an earlier failed move should have vacated' {
+        Mock Find-MigrationCandidates { @((New-Recommendation -VMName 'DC1' -DestinationNode 'NODE3'), (New-Recommendation -VMName 'DC2' -SourceNode 'NODE2' -DestinationNode 'NODE1')) }
+        Invoke-HvDRS -ClusterName 'C' -Confirm:$false -WarningAction SilentlyContinue 6>$null
+        Should -Invoke Move-ClusterVirtualMachineRole -Times 0 -ParameterFilter { $Name -eq 'DC2' }
+    }
+
+    It 'after a failure, skips a move that would break an enforced rule' {
+        Mock Get-ClusterSnapshot { New-Snapshot -Nodes $script_nodes -VMs @((New-VmMetrics -Name 'DC1' -HostNode 'NODE1'), (New-VmMetrics -Name 'DC2' -HostNode 'NODE2'), (New-VmMetrics -Name 'X' -HostNode 'NODE3')) }
+        Mock Get-AffinityRuleSet { [PSCustomObject]@{ Name = 'apart'; Type = 'VmVmAntiAffinity'; Enforced = $true; VMs = @('X', 'DC2'); Hosts = @() } }
+        Mock Find-MigrationCandidates { @((New-Recommendation -VMName 'DC1' -DestinationNode 'NODE2'), (New-Recommendation -VMName 'DC2' -SourceNode 'NODE2' -DestinationNode 'NODE3')) }
+        Invoke-HvDRS -ClusterName 'C' -Confirm:$false -WarningAction SilentlyContinue 6>$null
+        Should -Invoke Move-ClusterVirtualMachineRole -Times 0 -ParameterFilter { $Name -eq 'DC2' }
+    }
+
+    It 'still runs an unrelated move after a failure' {
+        Mock Find-MigrationCandidates { @((New-Recommendation -VMName 'DC1' -DestinationNode 'NODE2'), (New-Recommendation -VMName 'DC2' -SourceNode 'NODE2' -DestinationNode 'NODE3')) }
+        Invoke-HvDRS -ClusterName 'C' -Confirm:$false -WarningAction SilentlyContinue 6>$null
+        Should -Invoke Move-ClusterVirtualMachineRole -Times 1 -ParameterFilter { $Name -eq 'DC2' }
     }
 }

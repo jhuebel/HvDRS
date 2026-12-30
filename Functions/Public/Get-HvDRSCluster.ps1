@@ -1,4 +1,4 @@
-function Get-HvDRSCluster {
+﻿function Get-HvDRSCluster {
     <#
     .SYNOPSIS
         Discovers the nodes, VMs, and Cluster Shared Volumes in a Hyper-V Failover Cluster.
